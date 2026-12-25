@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="./wcl_live_data.js"></script>
-  <script src="./map_module.js?v=6"></script>
+  <script src="./map_module.js?v=7"></script>
   <style>
     :root {
       /* Cortex Family Light Theme Tokens */
@@ -1803,8 +1803,8 @@
               <!-- Top-Left: Basemap Switcher + Draw Geofence -->
               <div class="map-overlay-tl">
                 <div class="map-float-card" id="map-base-switcher">
-                  <button class="seg-btn active" data-base="terrain" onclick="setMapBasemap('terrain', this)">Terrain</button>
-                  <button class="seg-btn" data-base="satellite" onclick="setMapBasemap('satellite', this)">Satellite</button>
+                  <button class="seg-btn active" data-base="satellite" onclick="setMapBasemap('satellite', this)">Satellite</button>
+                  <button class="seg-btn" data-base="terrain" onclick="setMapBasemap('terrain', this)">Terrain</button>
                   <button class="seg-btn" data-base="map" onclick="setMapBasemap('map', this)">Map</button>
                 </div>
                 <div class="map-float-card">

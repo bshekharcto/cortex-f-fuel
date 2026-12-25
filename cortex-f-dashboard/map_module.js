@@ -9,7 +9,7 @@ const MAP_STATE = {
   loading: false,
   map: null,
   baseLayers: {},
-  activeBase: "terrain",
+  activeBase: "satellite",
   layers: {
     assets: null,
     geofences: null,
@@ -186,8 +186,9 @@ async function initMapView() {
     if (!mapEl || typeof L === "undefined") return;
 
     const map = L.map("cortex-leaflet-map", {
-      center: [19.97, 79.09],
-      zoom: 13,
+      center: [20.002, 79.075],
+      zoom: 15,
+      maxZoom: 20,
       zoomControl: false,
       attributionControl: false,
     });
@@ -197,25 +198,25 @@ async function initMapView() {
     // Basemaps: Satellite (Esri World Imagery + labels), Map (Carto Light/Dark), Terrain
     const satTiles = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      { maxZoom: 19, attribution: "Esri World Imagery" }
+      { maxNativeZoom: 19, maxZoom: 20, attribution: "Esri World Imagery" }
     );
     const satLabels = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
-      { maxZoom: 19, opacity: 0.78 }
+      { maxNativeZoom: 19, maxZoom: 20, opacity: 0.78 }
     );
     const satGroup = L.layerGroup([satTiles, satLabels]);
 
     const streetLight = L.tileLayer(
       "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-      { maxZoom: 19, subdomains: "abcd" }
+      { maxNativeZoom: 19, maxZoom: 20, subdomains: "abcd" }
     );
     const streetDark = L.tileLayer(
       "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-      { maxZoom: 19, subdomains: "abcd" }
+      { maxNativeZoom: 19, maxZoom: 20, subdomains: "abcd" }
     );
     const topo = L.tileLayer(
       "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
-      { maxZoom: 17 }
+      { maxNativeZoom: 17, maxZoom: 20 }
     );
 
     MAP_STATE.baseLayers = {
@@ -224,7 +225,7 @@ async function initMapView() {
       mapDark: streetDark,
       terrain: topo,
     };
-    topo.addTo(map);
+    satGroup.addTo(map);
 
     MAP_STATE.layers.geofences = L.layerGroup().addTo(map);
     MAP_STATE.layers.route = L.layerGroup().addTo(map);
@@ -348,12 +349,22 @@ async function refreshMapFleet(autoPickTipper = false) {
 
 function fitFleetBounds() {
   if (!MAP_STATE.map) return;
-  const pts = [];
-  MAP_STATE.assets.forEach((a) => {
-    if (a.hasGps && isAssetVisibleInTree(a)) pts.push([a.lat, a.lon]);
-  });
-  if (pts.length) {
-    MAP_STATE.map.fitBounds(L.latLngBounds(pts).pad(0.14), { maxZoom: 15 });
+  const vis = MAP_STATE.assets.filter((a) => a.hasGps && isAssetVisibleInTree(a));
+  if (!vis.length) return;
+
+  // Focus closely on the primary active mine cluster (rejecting far-away satellite sites > 6 km from median)
+  // so the user immediately sees real open-cast mine benches & haul roads in high detail!
+  const lats = vis.map((a) => a.lat).sort((x, y) => x - y);
+  const lons = vis.map((a) => a.lon).sort((x, y) => x - y);
+  const medLat = lats[Math.floor(lats.length / 2)];
+  const medLon = lons[Math.floor(lons.length / 2)];
+  const core = vis.filter((a) => Math.abs(a.lat - medLat) <= 0.045 && Math.abs(a.lon - medLon) <= 0.045);
+  const target = core.length >= 3 ? core : vis;
+
+  const pts = target.map((a) => [a.lat, a.lon]);
+  MAP_STATE.map.fitBounds(L.latLngBounds(pts).pad(0.06), { maxZoom: 17 });
+  if (MAP_STATE.map.getZoom() < 14) {
+    MAP_STATE.map.setView([medLat, medLon], 15, { animate: false });
   }
 }
 
@@ -417,7 +428,7 @@ function zoomToSite(site, ev) {
   ev.stopPropagation();
   const pts = MAP_STATE.assets.filter((a) => a.site === site && a.hasGps).map((a) => [a.lat, a.lon]);
   if (pts.length && MAP_STATE.map) {
-    MAP_STATE.map.fitBounds(L.latLngBounds(pts).pad(0.18), { maxZoom: 15 });
+    MAP_STATE.map.fitBounds(L.latLngBounds(pts).pad(0.08), { maxZoom: 17 });
   }
 }
 
@@ -902,7 +913,7 @@ async function selectMapAsset(assetId, flyTo = true) {
 
   if (a && a.hasGps && flyTo && MAP_STATE.map) {
     setTimeout(() => {
-      if (MAP_STATE.map) MAP_STATE.map.setView([a.lat, a.lon], Math.max(MAP_STATE.map.getZoom(), 14), { animate: true });
+      if (MAP_STATE.map) MAP_STATE.map.setView([a.lat, a.lon], Math.max(MAP_STATE.map.getZoom(), 16), { animate: true });
     }, 80);
   }
   await loadAssetShiftTrips();
@@ -1029,7 +1040,7 @@ function renderSpeedRouteOnMap(d) {
   }
 
   if (allCoords.length >= 2 && MAP_STATE.map) {
-    MAP_STATE.map.fitBounds(L.latLngBounds(allCoords).pad(0.18), { maxZoom: 16 });
+    MAP_STATE.map.fitBounds(L.latLngBounds(allCoords).pad(0.10), { maxZoom: 17 });
   }
 }
 
