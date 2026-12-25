@@ -3,6 +3,7 @@ import asyncio
 import csv
 import json
 import math
+import os
 import sys
 import time
 import uuid
@@ -764,8 +765,9 @@ async def get_tv_monitor(authorization: str | None = Header(default=None)):
 # ---------------------------------------------------------------------------
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
-CUSTOM_GF_FILE = DASH_DIR / "custom_geofences.json"
-TRIP_REPO_FILE = DASH_DIR / "trip_pattern_repo.json"
+RUNTIME_DIR = Path("/tmp") if os.getenv("VERCEL") else DASH_DIR
+CUSTOM_GF_FILE = RUNTIME_DIR / "custom_geofences.json"
+TRIP_REPO_FILE = RUNTIME_DIR / "trip_pattern_repo.json"
 
 
 def _load_trip_repo() -> dict:
@@ -2404,10 +2406,25 @@ async def delete_ai_repo_pattern(pattern_id: str):
     return {"deleted": pattern_id, "stats": _repo_stats(repo)}
 
 
+@app.get("/health")
+async def health():
+    return {"status": "ok", "product": "Cortex-F | Fuel & Fleet Intelligence", "upstream": client.base_url}
+
+
 @app.get("/favicon.svg")
 @app.get("/favicon.ico")
 async def favicon():
     return FileResponse(DASH_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/map_module.js")
+async def map_module_js():
+    return FileResponse(DASH_DIR / "map_module.js", media_type="application/javascript")
+
+
+@app.get("/wcl_live_data.js")
+async def wcl_live_data_js():
+    return FileResponse(DASH_DIR / "wcl_live_data.js", media_type="application/javascript")
 
 
 @app.get("/login")
