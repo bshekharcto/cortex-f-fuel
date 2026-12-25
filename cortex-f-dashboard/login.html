@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign in — Cortex-F | Fuel &amp; Fleet Intelligence</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <style>
+    /* Exact Cortex-W Foundation Login Design Tokens & Layout (Spec 4.1) */
+    :root {
+      --cw-bg: #F6F8FC;
+      --cw-surface: #FFFFFF;
+      --cw-surface-soft: #F9FAFC;
+
+      --cw-sidebar: #111827;
+      --cw-sidebar-text: #CBD5E1;
+
+      --cw-primary: #5B5CF6;
+      --cw-red: #D85850;
+
+      --cw-text: #172033;
+      --cw-text-muted: #697386;
+
+      --cw-border: #E4E9F1;
+      --cw-radius-control: 9px;
+
+      --cw-font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --cw-font-page-title: 600 26px/1.25 var(--cw-font-family);
+      --cw-font-meta: 400 11.5px/1.4 var(--cw-font-family);
+      --cw-letter-spacing-micro: 0.04em;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--cw-bg);
+      color: var(--cw-text);
+      font: 400 14px/1.5 var(--cw-font-family);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    /* ---------- Login Layout (Exact Cortex-W Split) ---------- */
+    .cw-login-layout {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    .cw-login-brand-panel {
+      flex: 1;
+      background: var(--cw-sidebar);
+      color: #FFFFFF;
+      padding: 48px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .cw-login-auth-panel {
+      flex: 1;
+      background: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .cw-brand-mark {
+      font: 700 28px var(--cw-font-family);
+      margin-bottom: 4px;
+      color: #FFFFFF;
+    }
+
+    .cw-brand-subline {
+      font: 400 15px var(--cw-font-family);
+      color: var(--cw-sidebar-text);
+      margin-bottom: 10px;
+    }
+
+    .cw-pill {
+      display: inline-block;
+      font: 600 10px var(--cw-font-family);
+      letter-spacing: var(--cw-letter-spacing-micro);
+      padding: 3px 10px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 10px;
+      text-transform: uppercase;
+      color: var(--cw-sidebar-text);
+    }
+
+    .cw-hero-copy {
+      font: 600 28px/1.25 var(--cw-font-family);
+      margin: 40px 0 12px;
+      color: #FFFFFF;
+    }
+
+    .cw-supporting-copy {
+      font: 400 14px/1.6 var(--cw-font-family);
+      color: var(--cw-sidebar-text);
+      max-width: 440px;
+      margin: 0;
+    }
+
+    .cw-capability-list {
+      list-style: none;
+      padding: 0;
+      margin: 32px 0 0;
+    }
+
+    .cw-capability-list li {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 16px;
+      align-items: flex-start;
+    }
+
+    .cw-capability-list li svg {
+      width: 18px;
+      height: 18px;
+      stroke-width: 1.5;
+      color: #FFFFFF;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .cw-capability-list li strong {
+      font: 500 14px var(--cw-font-family);
+      color: #FFFFFF;
+      display: block;
+    }
+
+    .cw-capability-list li p {
+      font: var(--cw-font-meta);
+      color: var(--cw-sidebar-text);
+      margin: 2px 0 0;
+    }
+
+    .cw-login-form {
+      width: 100%;
+      max-width: 420px;
+      padding: 40px;
+    }
+
+    .cw-login-form h1 {
+      font: var(--cw-font-page-title);
+      margin: 0 0 4px;
+      color: var(--cw-text);
+    }
+
+    .cw-login-subtitle {
+      color: var(--cw-text-muted);
+      margin: 0 0 20px;
+      font-size: 14px;
+    }
+
+    .cw-field-label {
+      display: block;
+      font: 500 13px var(--cw-font-family);
+      letter-spacing: 0.04em;
+      margin: 16px 0 5px;
+      color: var(--cw-text);
+    }
+
+    .cw-input {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--cw-border);
+      border-radius: var(--cw-radius-control);
+      font: 14px var(--cw-font-family);
+      background: var(--cw-surface-soft);
+      color: var(--cw-text);
+      box-sizing: border-box;
+    }
+
+    .cw-input:focus {
+      outline: 2px solid var(--cw-primary);
+      outline-offset: -1px;
+      border-color: var(--cw-primary);
+      background: #FFFFFF;
+    }
+
+    .cw-input-with-icon {
+      position: relative;
+    }
+
+    .cw-input-with-icon .cw-input {
+      padding-right: 40px;
+    }
+
+    .cw-input-with-icon button {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: var(--cw-text-muted);
+      padding: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .cw-input-with-icon button:hover {
+      color: var(--cw-text);
+    }
+
+    .cw-error-msg {
+      color: var(--cw-red);
+      margin: 10px 0 0;
+      font-size: 13px;
+      display: none;
+    }
+
+    .cw-button-primary {
+      width: 100%;
+      padding: 10px;
+      margin-top: 20px;
+      border: none;
+      border-radius: var(--cw-radius-control);
+      background: var(--cw-primary);
+      color: #FFFFFF;
+      font: 500 14px var(--cw-font-family);
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+
+    .cw-button-primary:hover:not(:disabled) {
+      opacity: 0.92;
+    }
+
+    .cw-button-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .cw-footer-card {
+      margin-top: 24px;
+      padding: 14px;
+      border: 1px solid var(--cw-border);
+      border-radius: var(--cw-radius-control);
+      font: var(--cw-font-meta);
+      color: var(--cw-text-muted);
+      text-align: center;
+      background: var(--cw-surface-soft);
+    }
+
+    .cw-footer-card a {
+      color: var(--cw-primary);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    .cw-footer-card a:hover {
+      text-decoration: underline;
+    }
+
+    @media (max-width: 768px) {
+      .cw-login-layout { flex-direction: column; }
+      .cw-login-brand-panel { padding: 24px; flex: none; }
+      .cw-hero-copy { font-size: 22px; margin-top: 24px; }
+      .cw-login-form { padding: 28px 20px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="cw-login-layout">
+    <!-- Left Dark Branded Panel (Matched to Cortex-W LoginPage.tsx) -->
+    <aside class="cw-login-brand-panel">
+      <div>
+        <div class="cw-brand-mark">Cortex-F</div>
+        <div class="cw-brand-subline">Fuel Intelligence</div>
+        <span class="cw-pill">A COGNECTO PRODUCT</span>
+      </div>
+
+      <h2 class="cw-hero-copy">The Intelligence Layer for Fleet &amp; Fuel Operations.</h2>
+      <p class="cw-supporting-copy">
+        Monitor equipment fuel consumption, sensor health, live fleet movement, and shift trip performance from one operational workspace.
+      </p>
+
+      <ul class="cw-capability-list">
+        <li>
+          <i data-lucide="fuel"></i>
+          <div>
+            <strong>Unified Fuel Operations</strong>
+            <p>One view of diesel consumption, refuels, INR spend, tank levels and efficiency benchmarks.</p>
+          </div>
+        </li>
+        <li>
+          <i data-lucide="activity"></i>
+          <div>
+            <strong>Sensor &amp; Voltage Observability</strong>
+            <p>Know which probes are reporting, spot calibration drift, fuel drains and ignition issues early.</p>
+          </div>
+        </li>
+        <li>
+          <i data-lucide="map"></i>
+          <div>
+            <strong>Fleet Map &amp; Tipper Trips</strong>
+            <p>Track moving equipment on satellite maps, draw mine geofences and analyze shift haul cycles.</p>
+          </div>
+        </li>
+        <li>
+          <i data-lucide="brain-circuit"></i>
+          <div>
+            <strong>3-Shift Control Room Intelligence</strong>
+            <p>Surface operational bottlenecks, refill return ETAs and shift burn pace before they disrupt output.</p>
+          </div>
+        </li>
+      </ul>
+    </aside>
+
+    <!-- Right Clean Light Auth Panel (Matched to Cortex-W LoginForm.tsx) -->
+    <main class="cw-login-auth-panel">
+      <form id="login-form" class="cw-login-form" onsubmit="handleLoginSubmit(event)">
+        <h1>Sign in</h1>
+        <p class="cw-login-subtitle">Enter your credentials to access the platform</p>
+
+        <label class="cw-field-label" for="username">USER ID / USERNAME</label>
+        <input
+          id="username"
+          name="username"
+          class="cw-input"
+          type="text"
+          placeholder="Username"
+          autocomplete="username"
+          required
+          autofocus
+        />
+
+        <label class="cw-field-label" for="password">PASSWORD</label>
+        <div class="cw-input-with-icon">
+          <input
+            id="password"
+            name="password"
+            class="cw-input"
+            type="password"
+            placeholder="••••••••••••"
+            autocomplete="current-password"
+            required
+          />
+          <button
+            type="button"
+            id="toggle-pw-btn"
+            aria-label="Show password"
+            onclick="togglePasswordVisibility()"
+          >
+            <i data-lucide="eye" style="width:18px;height:18px"></i>
+          </button>
+        </div>
+
+        <p id="login-error" class="cw-error-msg" role="alert"></p>
+
+        <button type="submit" id="login-submit-btn" class="cw-button-primary">
+          Sign in →
+        </button>
+
+        <div class="cw-footer-card">
+          <div style="font-weight:600;color:var(--cw-text);margin-bottom:4px">Need an account?</div>
+          <div style="margin-bottom:4px">
+            To sign up or get platform access, please reach out to our team at
+          </div>
+          <a href="mailto:info@cognecto.com">info@cognecto.com</a>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <script>
+    let showPassword = false;
+
+    // If user already has an active non-expired token, go straight to the app (unless ?signedOut=1)
+    (function checkExistingSession() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("signedOut") === "1") return;
+        const tok = localStorage.getItem("cortex_f_token");
+        const exp = Number(localStorage.getItem("cortex_f_token_exp") || "0");
+        if (tok && (!exp || exp * 1000 > Date.now() + 30000)) {
+          window.location.replace("/");
+        }
+      } catch (_) {}
+    })();
+
+    function togglePasswordVisibility() {
+      showPassword = !showPassword;
+      const inp = document.getElementById("password");
+      const btn = document.getElementById("toggle-pw-btn");
+      if (inp) inp.type = showPassword ? "text" : "password";
+      if (btn) {
+        btn.setAttribute("aria-label", showPassword ? "Hide password" : "Show password");
+        btn.innerHTML = `<i data-lucide="${showPassword ? "eye-off" : "eye"}" style="width:18px;height:18px"></i>`;
+        lucide.createIcons();
+      }
+    }
+
+    async function handleLoginSubmit(e) {
+      e.preventDefault();
+      const username = (document.getElementById("username")?.value || "").trim();
+      const password = document.getElementById("password")?.value || "";
+      const errEl = document.getElementById("login-error");
+      const btn = document.getElementById("login-submit-btn");
+
+      if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+      if (btn) { btn.disabled = true; btn.textContent = "Signing in…"; }
+
+      try {
+        const res = await fetch("/api/cortex/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+
+        if (!res.ok) {
+          throw new Error("Invalid credentials");
+        }
+
+        const data = await res.json();
+        if (!data || !data.token) {
+          throw new Error("No token returned");
+        }
+
+        localStorage.setItem("cortex_f_token", data.token);
+        localStorage.setItem("cortex_f_user", data.userName || username);
+        localStorage.setItem("cortex_f_roles", JSON.stringify(data.roles || []));
+        localStorage.setItem("cortex_f_token_exp", String(data.exp || 0));
+
+        const nextUrl = new URLSearchParams(window.location.search).get("next") || "/";
+        window.location.replace(nextUrl.startsWith("/") ? nextUrl : "/");
+      } catch (_) {
+        if (errEl) {
+          errEl.textContent = "Invalid username or password. Please verify credentials.";
+          errEl.style.display = "block";
+        }
+        if (btn) { btn.disabled = false; btn.textContent = "Sign in →"; }
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      lucide.createIcons();
+    });
+  </script>
+</body>
+</html>

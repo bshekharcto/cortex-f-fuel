@@ -1,0 +1,80 @@
+No,Equipment,Site,IMEI,System,Where to Set,Current Setup (Inferred),Set Cutoff To,Last Seen
+1,BEML-MOTOR GRADER-25199,NGOC WCL,862272087491520,12V,MySQL / Teltonika,"No cutoff (<12.8V, 100% ON)",13.05 V (13050 mV),Active (Dec 2026)
+2,BEML DOZER-13928,NLOC WCL,862272086170851,24V,MySQL / Teltonika,"No cutoff (<24.6V, 100% ON)",26.65 V (26650 mV),Active (Dec 2026)
+3,BEML DOZER-13995,NLOC WCL,862272086084482,24V,MySQL / Teltonika,"No cutoff (<25.3V, 100% ON)",27.05 V (27050 mV),Active (Dec 2026)
+4,BEML-DUMPER-60973,NLOC WCL,862272081950729,24V,MySQL / Teltonika,"Set OK (~26.2V, cycling)",26.55 V (Keep),Active (Dec 2026)
+5,HYDRAULIC EXCAVATOR-10199,NLOC WCL,860848083156860,12V,MySQL / Teltonika,"No cutoff (<12.0V, 100% ON)",12.95 V (12950 mV),Active (Dec 2026)
+6,SHAKTI-CRANE 1790,NLOC WCL,860848080972830,12V,MySQL / Teltonika,"No cutoff (<12.8V, 100% ON)",13.55 V (13550 mV),Active (Dec 2026)
+7,TYER HANDLAER-18122,NLOC WCL,860848083599283,24V,MySQL / Teltonika,"No cutoff (<23.7V, 100% ON)",25.25 V (25250 mV),Active (Dec 2026)
+8,BEML PC-16083,NLOC WCL,862272086323237,24V,MySQL / Teltonika,"No cutoff (<25.0V, 100% ON)",27.15 V (27150 mV),2026-09-06
+9,BEML-DUMPER-60830,NLOC WCL,862272082635873,24V,MySQL / Teltonika,"No cutoff (<24.6V, 97% ON)",25.45 V (25450 mV),2026-08-23
+10,DRILL REL-6021236,NLOC WCL,862272086034677,24V,MySQL / Teltonika,"No cutoff (<24.5V, 95% ON)",26.20 V (26200 mV),2026-09-06
+11,ACE CRAIN-CJ9782,GOC WCL,1204006534,12V,Omnicomm Configurator,"Not set / Too Low (<12.5V, stuck ON)",13.50 V,Active (Dec 2026)
+12,BEML-DOZER-13932,GOC WCL,1204006636,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+13,HYDARAULIC EXCAVOTER-2099,MOC WCL,1204006811,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+14,CAT-DUMPER-482,NGOC WCL,1204005717,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+15,DRILL MACHINE-201706889,NGOC WCL,1204006565,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,Active (Dec 2026)
+16,HYDRAULIC EXCAVATOR-10233,NGOC WCL,1204006644,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+17,SHAKTI CARNE-MH CJ7095,NGOC WCL,1204006800,12V,Omnicomm Configurator,"Not set / Too Low (<12.5V, stuck ON)",13.50 V,Active (Dec 2026)
+18,ACE CRANE -979681,NLOC WCL,1204006231,12V,Omnicomm Configurator,"Not set / Too Low (<12.5V, stuck ON)",13.50 V,Active (Dec 2026)
+19,BEML DOZER-13563,NLOC WCL,1204006159,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,Active (Dec 2026)
+20,BEML-DOZER-13554,NLOC WCL,1204005730,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+21,BEML-DOZER-13777,NLOC WCL,1204005664,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+22,BEML-DOZER-13788,NLOC WCL,1204005528,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+23,BEML-DUMER-60448,NLOC WCL,1204005506,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+24,BEML-DUMPER-60446,NLOC WCL,1204005458,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+25,BEML-DUMPER-60454,NLOC WCL,1204005475,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,Active (Dec 2026)
+26,BEML-DUMPER-60489,NLOC WCL,1204005418,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+27,BEML-DUMPER-60494,NLOC WCL,1204005501,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+28,BEML-DUMPER-60714,NLOC WCL,1204005402,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+29,BEML-DUMPER-60849,NLOC WCL,1204005867,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+30,CAT DUMPER 483,NLOC WCL,1204005820,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+31,CAT DUMPER-1112,NLOC WCL,1204005894,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+32,CAT-DUMPER-1113,NLOC WCL,1204005775,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+33,CAT-DUMPER-1114,NLOC WCL,1204005799,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),Active (Dec 2026)
+34,CAT-DUMPER-1117,NLOC WCL,1204005622,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+35,CAT-DUMPER-1123,NLOC WCL,1204005511,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+36,CAT-DUMPER-1211,NLOC WCL,1204005865,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+37,CAT-DUMPER-1212,NLOC WCL,1204005544,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,Active (Dec 2026)
+38,CAT-DUMPER-1213,NLOC WCL,1204005637,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,Active (Dec 2026)
+39,CAT-DUMPER-614,NLOC WCL,1204005583,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+40,CAT-DUMPER-616,NLOC WCL,1204005630,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+41,CAT-DUMPER-648,NLOC WCL,1204005559,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+42,CAT-DUMPER-649,NLOC WCL,1204005589,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+43,CAT-DUMPER-659,NLOC WCL,1204005591,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+44,CAT-DUMPER-660,NLOC WCL,1204005572,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+45,CAT-DUMPER-661,NLOC WCL,1204005605,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+46,DRILL REL-6021811,NLOC WCL,1204006246,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+47,HYDRAULIC EXCAVATOR-10234,NLOC WCL,1204006693,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,Active (Dec 2026)
+48,TYRE HANDLER  B-18155,NLOC WCL,1204006704,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,Active (Dec 2026)
+49,WATER SPRINKLER-28100,NLOC WCL,1204006380,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,Active (Dec 2026)
+50,WATER SPRINKLER-28282,NLOC WCL,1204006482,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),Active (Dec 2026)
+51,BEML DOZER-13553,GOC WCL,1204006537,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,2026-11-28
+52,ACE CRAIN-31244,NLOC WCL,1204006311,12V,Omnicomm Configurator,"On boundary (~13.0V, chattering)",13.50 V + 20s debounce,2026-11-04
+53,BEML DOZER-13705,NLOC WCL,1204006165,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-10-22
+54,BEML- DUMPER-60749,NLOC WCL,1204005397,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,2026-07-23
+55,BEML-DOZER-13673,NLOC WCL,1204005689,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-08-03
+56,BEML-DOZER-13706,NLOC WCL,1204005675,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),2026-09-25
+57,BEML-DOZER-13763,NLOC WCL,1204005660,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),2026-06-28
+58,BEML-DOZER-13931,NLOC WCL,1204005658,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,2026-08-12
+59,BEML-DOZER-13996,NLOC WCL,1204005684,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-10-03
+60,BEML-DUMPER-60713,NLOC WCL,1204005530,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),2026-06-23
+61,BEML-DUMPER-60830,NLOC WCL,1204005886,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-11-07
+62,BEML-DUMPER-60972,NLOC WCL,1204005891,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-08-23
+63,CAT-DUMPER-1115,NLOC WCL,1204005804,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,2026-11-14
+64,CAT-DUMPER-1116,NLOC WCL,1204005808,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-11-02
+65,CAT-DUMPER-613,NLOC WCL,1204005595,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,2026-07-24
+66,CAT-DUMPER-615,NLOC WCL,1204005617,24V,Omnicomm Configurator,"Too High (>27.0V, OFF while moving)",26.20 V,2026-10-13
+67,CAT-DUMPER-617,NLOC WCL,1204005602,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,2026-06-16
+68,CAT-DUMPER-650,NLOC WCL,1204005626,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,2026-07-28
+69,MOTOR GRADER BEML 25106,NLOC WCL,1204006333,24V,Omnicomm Configurator,"On boundary (~25.5V, chattering)",26.20 V + 20s debounce,2026-11-04
+70,REL DRILL-6021810,NLOC WCL,1204006344,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),2026-09-21
+71,REL-DRILL-6022008,NLOC WCL,1204006317,24V,Omnicomm Configurator,"Set OK (~26.2 V, cycling)",26.20 V (Keep),2026-09-21
+72,TIL CRANE-4088353,NLOC WCL,1204006364,12V,Omnicomm Configurator,"On boundary (~13.0V, chattering)",13.50 V + 20s debounce,2026-11-04
+73,WATER SPRINKLER 28180,NLOC WCL,1204006383,24V,Omnicomm Configurator,"Not set / Too Low (<24.5V, stuck ON)",26.20 V,2026-11-10
+74,ACE CRAIN MH34BV2559,NLOC WCL,1204006200,12V,Offline (Never reported),No data (check device/IMEI),13.50 V,NEVER(365d)
+75,BEML-DUMPER-60443,NLOC WCL,1204005437,24V,Offline (Never reported),No data (check device/IMEI),26.20 V,NEVER(365d)
+76,CAT DUMPER-1118,NLOC WCL,1204005783,24V,Offline (Never reported),No data (check device/IMEI),26.20 V,NEVER(365d)
+77,HYDRAULIC EXCAVOTER-16128,NLOC WCL,1204006323,24V,Offline (Never reported),No data (check device/IMEI),26.20 V,NEVER(365d)
+78,TIL CRANE MH34AP5063,NLOC WCL,86227208615532,12V,Offline (Never reported),No data (check device/IMEI),13.50 V,NEVER(365d)
+79,WATER SPRINKLER-464,NLOC WCL,1204006471,24V,Offline (Never reported),No data (check device/IMEI),26.20 V,NEVER(365d)

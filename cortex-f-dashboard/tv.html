@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cortex-F | 3-Shift Control Room TV</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      /* Default TV Wallboard: Cortex-W Dark NOC Palette */
+      --tv-bg: #0B0F19;
+      --tv-surface: #111827;
+      --tv-soft: #0E1626;
+      --tv-elevated: #172136;
+      --tv-border: #1E293B;
+      --tv-border-strong: #2E3D59;
+
+      --tv-text: #E2E8F0;
+      --tv-strong: #F8FAFC;
+      --tv-muted: #94A3B8;
+      --tv-faint: #64748B;
+
+      --tv-primary: #5B5CF6;
+      --tv-primary-soft: rgba(91, 92, 246, 0.18);
+      --tv-blue: #60A5FA;
+      --tv-blue-soft: rgba(96, 165, 250, 0.14);
+      --tv-green: #34D399;
+      --tv-green-soft: rgba(16, 185, 129, 0.14);
+      --tv-amber: #FBBF24;
+      --tv-amber-soft: rgba(245, 158, 11, 0.15);
+      --tv-red: #F87171;
+      --tv-red-soft: rgba(239, 68, 68, 0.15);
+      --tv-teal: #2DD4BF;
+      --tv-purple: #A78BFA;
+
+      --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    body.tv-light {
+      --tv-bg: #F6F8FC;
+      --tv-surface: #FFFFFF;
+      --tv-soft: #F8FAFC;
+      --tv-elevated: #F1F5F9;
+      --tv-border: #E4E9F1;
+      --tv-border-strong: #CBD5E1;
+
+      --tv-text: #172033;
+      --tv-strong: #0F172A;
+      --tv-muted: #64748B;
+      --tv-faint: #94A3B8;
+
+      --tv-primary: #5B5CF6;
+      --tv-primary-soft: #EEF0FF;
+      --tv-blue: #4F7FF0;
+      --tv-blue-soft: #EDF3FE;
+      --tv-green: #16A34A;
+      --tv-green-soft: #EAF8EF;
+      --tv-amber: #D97706;
+      --tv-amber-soft: #FFF3E8;
+      --tv-red: #DC2626;
+      --tv-red-soft: #FDEDEC;
+      --tv-teal: #0D9488;
+      --tv-purple: #7C3AED;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+
+    body {
+      font-family: var(--font);
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      background: var(--tv-bg);
+      color: var(--tv-text);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      overflow: hidden;
+    }
+    @media (max-width: 1180px) { body { overflow: auto; } }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+    /* Full-Screen 16:9 TV Shell (Strict Zero-Scroll on Desktop/TV) */
+    .tv-shell {
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 52px auto minmax(0, 1fr);
+      gap: 10px;
+      padding: 0 16px 12px;
+      max-width: 1920px;
+      margin: 0 auto;
+      overflow: hidden;
+    }
+    @media (max-width: 1180px) { .tv-shell { height: auto; overflow: visible; } }
+
+    /* Top Broadcast Bar */
+    .tv-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      margin: 0 -16px; padding: 0 18px;
+      background: var(--tv-surface);
+      border-bottom: 1px solid var(--tv-border);
+      height: 52px;
+    }
+    .tv-brand { display: flex; align-items: center; gap: 11px; }
+    .tv-monogram {
+      width: 34px; height: 34px; border-radius: 8px;
+      background: var(--tv-primary); color: #FFFFFF;
+      font-weight: 700; font-size: 13.5px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .tv-title { font-size: 16.5px; font-weight: 600; letter-spacing: -0.015em; color: var(--tv-strong); display: flex; align-items: center; gap: 8px; }
+    .tv-attrib { font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tv-faint); }
+
+    .tv-header-center { display: flex; align-items: center; gap: 12px; }
+    .live-shift-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 13px; border-radius: 20px;
+      background: var(--tv-primary-soft); border: 1px solid rgba(91,92,246,0.42);
+      color: var(--tv-strong); font-size: 12.5px; font-weight: 600;
+    }
+    .pulse-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--tv-green);
+      box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    }
+    .tv-clock { font-size: 14px; font-weight: 600; color: var(--tv-strong); letter-spacing: 0.01em; }
+
+    .tv-actions { display: flex; align-items: center; gap: 8px; }
+    .tv-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 32px; padding: 0 11px; border-radius: 8px;
+      border: 1px solid var(--tv-border); background: var(--tv-soft);
+      color: var(--tv-text); font-family: var(--font); font-size: 12px; font-weight: 500;
+      cursor: pointer; text-decoration: none; transition: border-color 0.15s ease;
+    }
+    .tv-btn:hover { border-color: var(--tv-primary); color: var(--tv-strong); }
+    .tv-btn.primary { background: var(--tv-primary); border-color: var(--tv-primary); color: #FFFFFF; font-weight: 600; }
+    .tv-btn.icon-only { width: 32px; padding: 0; justify-content: center; }
+    .tv-btn svg { width: 15px; height: 15px; }
+    .tv-rate-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      height: 32px; padding: 0 10px; border-radius: 8px;
+      border: 1px solid var(--tv-border); background: var(--tv-soft);
+      font-size: 12px; font-weight: 600; color: var(--tv-strong);
+    }
+
+    /* Row 1: 5 Giant Walk-By Executive Answer Tiles */
+    .hero-5-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 1180px) { .hero-5-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .hero-tile {
+      background: var(--tv-surface);
+      border: 1px solid var(--tv-border);
+      border-radius: 10px;
+      padding: 8px 13px;
+      display: flex; flex-direction: column; justify-content: center; gap: 3px;
+      position: relative; overflow: hidden;
+    }
+    .hero-tile.accent-green { border-top: 2.5px solid var(--tv-green); }
+    .hero-tile.accent-blue { border-top: 2.5px solid var(--tv-blue); }
+    .hero-tile.accent-indigo { border-top: 2.5px solid var(--tv-primary); }
+    .hero-tile.accent-amber { border-top: 2.5px solid var(--tv-amber); }
+    .hero-tile.accent-red { border-top: 2.5px solid var(--tv-red); }
+
+    .hero-q {
+      font-size: 10px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--tv-muted);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      white-space: nowrap;
+    }
+    .hero-val {
+      font-size: 24px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.1;
+      color: var(--tv-strong); font-variant-numeric: tabular-nums;
+      display: flex; align-items: baseline; gap: 6px; white-space: nowrap;
+    }
+    .hero-unit { font-size: 13px; font-weight: 500; color: var(--tv-muted); }
+    .hero-sub {
+      font-size: 11px; color: var(--tv-muted); display: flex; align-items: center; gap: 6px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    /* Pills / Badges */
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 10px;
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+    }
+    .pill-green { background: var(--tv-green-soft); color: var(--tv-green); border: 1px solid rgba(52,211,153,0.24); }
+    .pill-amber { background: var(--tv-amber-soft); color: var(--tv-amber); border: 1px solid rgba(251,191,36,0.26); }
+    .pill-red { background: var(--tv-red-soft); color: var(--tv-red); border: 1px solid rgba(248,113,113,0.26); }
+    .pill-indigo { background: var(--tv-primary-soft); color: #A5B4FC; border: 1px solid rgba(91,92,246,0.34); }
+    body.tv-light .pill-indigo { color: #5B5CF6; }
+    .pill-neutral { background: var(--tv-elevated); color: var(--tv-muted); border: 1px solid var(--tv-border); }
+
+    /* Row 2: Main 16:9 Split */
+    .tv-main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+      gap: 12px;
+      min-height: 0;
+    }
+    @media (max-width: 1180px) { .tv-main-grid { grid-template-columns: 1fr; } }
+
+    .tv-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    .tv-panel {
+      background: var(--tv-surface);
+      border: 1px solid var(--tv-border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 10px; flex-wrap: wrap;
+    }
+    .panel-title { font-size: 14px; font-weight: 600; color: var(--tv-strong); letter-spacing: -0.01em; display: flex; align-items: center; gap: 7px; }
+    .panel-sub { font-size: 11.5px; color: var(--tv-muted); }
+
+    /* 3-Shift Cards Strip */
+    .shifts-3-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+    }
+    @media (max-width: 780px) { .shifts-3-grid { grid-template-columns: 1fr; } }
+
+    .shift-card {
+      background: var(--tv-soft);
+      border: 1px solid var(--tv-border);
+      border-radius: 10px;
+      padding: 12px 13px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .shift-card.live {
+      border: 1.5px solid var(--tv-primary);
+      background: linear-gradient(180deg, rgba(91,92,246,0.10) 0%, var(--tv-soft) 100%);
+    }
+    .shift-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .shift-name { font-size: 13px; font-weight: 600; color: var(--tv-strong); }
+    .shift-time { font-size: 11px; color: var(--tv-faint); }
+
+    .shift-metrics {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    }
+    .sm-box {
+      background: var(--tv-surface); border: 1px solid var(--tv-border);
+      border-radius: 7px; padding: 7px 9px;
+    }
+    .sm-lbl { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--tv-faint); font-weight: 600; }
+    .sm-val { font-size: 16px; font-weight: 700; color: var(--tv-strong); margin-top: 1px; font-variant-numeric: tabular-nums; }
+    .sm-sub { font-size: 10.5px; color: var(--tv-muted); }
+    .shift-foot {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; color: var(--tv-muted);
+      padding-top: 6px; border-top: 1px solid var(--tv-border);
+    }
+
+    /* Simple Plain-English Shift Pace Strip */
+    .pace-strip {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+      margin-bottom: 10px;
+    }
+    .pace-card {
+      background: var(--tv-soft); border: 1px solid var(--tv-border);
+      border-radius: 9px; padding: 9px 12px;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .pace-k { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--tv-faint); }
+    .pace-v { font-size: 17px; font-weight: 700; color: var(--tv-strong); display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+    .pace-s { font-size: 11px; color: var(--tv-muted); }
+
+    /* Refill ETA Queue Rows (Zero-Scroll Departure Board — Auto-Fills Available Height) */
+    .eta-list { display: flex; flex-direction: column; gap: 5px; overflow: hidden; flex: 1; justify-content: flex-start; }
+    .eta-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--tv-soft);
+      border: 1px solid var(--tv-border);
+    }
+    .eta-row.crit { border-left: 3px solid var(--tv-red); }
+    .eta-row.soon { border-left: 3px solid var(--tv-amber); }
+    .eta-name { font-size: 12.5px; font-weight: 600; color: var(--tv-strong); display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+    .eta-sub { font-size: 10.5px; color: var(--tv-muted); margin-top: 1px; line-height: 1.2; }
+    .eta-bar-track { width: 100%; height: 6px; border-radius: 4px; background: var(--tv-border); overflow: hidden; margin-top: 3px; }
+    .eta-bar-fill { height: 100%; border-radius: 4px; }
+    .eta-badge-col { text-align: right; }
+    .eta-hrs { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .eta-clock { font-size: 10px; color: var(--tv-muted); }
+
+    /* Alert & Event Ticker (Zero-Scroll Departure Board — Auto-Fills Available Height) */
+    .ticker-list { display: flex; flex-direction: column; gap: 5px; overflow: hidden; flex: 1; }
+    .ticker-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 5.5px 10px; border-radius: 8px;
+      background: var(--tv-soft); border: 1px solid var(--tv-border);
+      font-size: 12px;
+    }
+
+    /* Smooth Staggered Slide-Up Board Flip + Progress Bar */
+    @keyframes boardFlipIn {
+      from { opacity: 0; transform: translateY(7px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .board-flip > * { animation: boardFlipIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .board-flip > *:nth-child(2) { animation-delay: 0.035s; }
+    .board-flip > *:nth-child(3) { animation-delay: 0.07s; }
+    .board-flip > *:nth-child(4) { animation-delay: 0.105s; }
+    .board-flip > *:nth-child(5) { animation-delay: 0.14s; }
+    .board-flip > *:nth-child(6) { animation-delay: 0.175s; }
+
+    .board-pager { display: inline-flex; align-items: center; gap: 7px; }
+    .board-dots { display: inline-flex; gap: 4px; align-items: center; }
+    .board-dot {
+      width: 12px; height: 4px; border-radius: 2px; background: var(--tv-border-strong);
+      transition: background 0.2s ease, width 0.2s ease;
+    }
+    .board-dot.active { background: var(--tv-primary); width: 20px; }
+    .board-page-txt {
+      font-size: 10.5px; font-weight: 600; color: var(--tv-muted);
+      padding: 2px 7px; border-radius: 6px;
+      background: var(--tv-elevated); border: 1px solid var(--tv-border);
+    }
+    .board-progress-track {
+      width: 100%; height: 2.5px; background: var(--tv-border); border-radius: 2px;
+      overflow: hidden; margin-top: 8px; flex-shrink: 0;
+    }
+    .board-progress-bar {
+      height: 100%; width: 0%; background: var(--tv-primary);
+      transition: width 0.1s linear;
+    }
+
+    .chart-box { position: relative; flex: 1; min-height: 165px; width: 100%; }
+    .loading-overlay {
+      position: fixed; inset: 0; background: rgba(11,15,25,0.88);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      z-index: 100; color: #F8FAFC; font-size: 14px; font-weight: 500;
+    }
+    .loading-overlay.hidden { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 0.9s linear infinite; }
+  </style>
+</head>
+<body>
+  <div class="loading-overlay" id="tv-loading">
+    <i data-lucide="loader-2" class="spin" style="width:28px;height:28px;color:#5B5CF6"></i>
+    <div>Loading Live WCL 3-Shift Telemetry...</div>
+  </div>
+
+  <div class="tv-shell">
+    <!-- Top Broadcast Header -->
+    <header class="tv-header">
+      <div class="tv-brand">
+        <div class="tv-monogram">CF</div>
+        <div>
+          <div class="tv-title">Cortex-F <span style="color:var(--tv-faint);font-weight:400">|</span> Live Shift Monitor</div>
+          <div class="tv-attrib">POWERED BY COGNECTO · WESTERN COALFIELDS LIMITED (WCL)</div>
+        </div>
+      </div>
+
+      <div class="tv-header-center">
+        <div class="live-shift-pill" id="tv-active-shift-pill">
+          <span class="pulse-dot"></span>
+          <span id="tv-shift-banner">SHIFT 1 · LIVE</span>
+        </div>
+        <div class="tv-clock mono" id="tv-clock">--:--:-- IST</div>
+        <span class="pill pill-neutral mono" id="tv-refresh-pill">Auto 60s</span>
+      </div>
+
+      <div class="tv-actions">
+        <span class="tv-rate-chip mono" id="tv-rate-chip">₹98.38/L</span>
+        <button class="tv-btn icon-only" onclick="loadTvData(true)" title="Refresh live telemetry" aria-label="Refresh"><i data-lucide="refresh-cw"></i></button>
+        <button class="tv-btn icon-only" id="tv-theme-btn" onclick="toggleTvTheme()" title="Switch Light / Dark theme" aria-label="Switch theme"><i data-lucide="sun"></i></button>
+        <button class="tv-btn icon-only primary" id="tv-fs-btn" onclick="toggleFullscreen()" title="Toggle Full Screen" aria-label="Toggle Full Screen"><i data-lucide="maximize-2"></i></button>
+        <a class="tv-btn icon-only" href="/" title="Back to Fuel Analytics" aria-label="Back to Fuel Analytics"><i data-lucide="bar-chart-3"></i></a>
+      </div>
+    </header>
+
+    <!-- Row 1: 5 Giant Walk-By Executive Answer Cards -->
+    <section class="hero-5-grid" id="hero-5-grid"></section>
+
+    <!-- Row 2: Main 16:9 Split (Left = 3 Shifts + Cumulative Curve | Right = Refill Return Queue + Alerts) -->
+    <section class="tv-main-grid">
+      <!-- Left Column -->
+      <div class="tv-col">
+        <!-- 3-Shift Breakdown Strip -->
+        <div class="tv-panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title"><i data-lucide="clock" style="width:16px;height:16px;color:var(--tv-primary)"></i> 3-Shift Operations Breakdown (<span id="tv-op-date">—</span>)</div>
+              <div class="panel-sub">India Mining Shifts: Shift 1 (06:00–14:00) · Shift 2 (14:00–22:00) · Shift 3 (22:00–06:00) IST</div>
+            </div>
+            <span class="pill pill-indigo" id="tv-shift-vs-pill">Prev vs Current Shift</span>
+          </div>
+          <div class="shifts-3-grid" id="shifts-3-grid"></div>
+        </div>
+
+        <!-- Simple 8-Hour Head-to-Head Shift Pace Race -->
+        <div class="tv-panel" style="flex:1">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title"><i data-lucide="trending-up" style="width:16px;height:16px;color:var(--tv-primary)"></i> Current Shift vs. Previous Shift — 8-Hour Fuel Pace</div>
+              <div class="panel-sub" id="pace-verdict-sub">Fair hour-for-hour comparison (Hour 1 → Hour 8 of each shift)</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--tv-muted)">
+              <span><span style="display:inline-block;width:14px;height:3px;background:#5B5CF6;vertical-align:middle;margin-right:5px;border-radius:2px"></span><strong style="color:var(--tv-strong)" id="leg-cur-shift">Current Shift</strong></span>
+              <span><span style="display:inline-block;width:14px;height:0;border-top:2px dashed #94A3B8;vertical-align:middle;margin-right:5px"></span><span id="leg-prv-shift">Previous Shift</span></span>
+              <span class="pill pill-indigo" id="pace-verdict-pill">—</span>
+            </div>
+          </div>
+          <div class="pace-strip" id="pace-strip"></div>
+          <div class="chart-box"><canvas id="tvCumChart"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Right Column -->
+      <div class="tv-col">
+        <!-- Expected Back for Refill Queue (3s Progress-Bar Auto-Flip Board) -->
+        <div class="tv-panel" style="flex:1.35;overflow:hidden">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title"><i data-lucide="fuel" style="width:16px;height:16px;color:var(--tv-amber)"></i> Expected Back for Refill — Live ETA Board</div>
+              <div class="panel-sub" id="eta-sub-txt">All active equipment · Flips every 3s</div>
+            </div>
+            <div class="board-pager">
+              <span class="pill pill-red" id="tv-urgent-pill">—</span>
+              <span class="board-dots" id="eta-dots"></span>
+              <span class="board-page-txt mono" id="eta-page-txt">1/1</span>
+            </div>
+          </div>
+          <div class="eta-list" id="eta-list"></div>
+          <div class="board-progress-track"><div class="board-progress-bar" id="eta-progress"></div></div>
+        </div>
+
+        <!-- Live Shift Alerts & Recent Refuels (3s Progress-Bar Auto-Flip Board) -->
+        <div class="tv-panel" style="flex:0.85;overflow:hidden">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title"><i data-lucide="bell-ring" style="width:16px;height:16px;color:var(--tv-red)"></i> Live Alerts &amp; Shift Refuel Board</div>
+              <div class="panel-sub">Drains, low-fuel alerts &amp; recent tank refills</div>
+            </div>
+            <div class="board-pager">
+              <span class="pill pill-neutral" id="tv-latest-ts">—</span>
+              <span class="board-dots" id="tick-dots"></span>
+              <span class="board-page-txt mono" id="tick-page-txt">1/1</span>
+            </div>
+          </div>
+          <div class="ticker-list" id="ticker-list"></div>
+          <div class="board-progress-track"><div class="board-progress-bar" id="tick-progress"></div></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let dieselRate = parseFloat(localStorage.getItem("cortex_f_diesel_rate") || "98.38") || 98.38;
+    let tvTheme = localStorage.getItem("cortex_f_tv_theme") || "dark";
+    let tvChart = null;
+    let tvData = null;
+    let countdown = 60;
+
+    // Airport-Board Auto-Flip State (Zero Scroll — Dynamically Fills Exact Card Height!)
+    const BOARD_FLIP_SEC = 3;
+    let ETA_PAGE_SIZE = 9;
+    let TICKER_PAGE_SIZE = 6;
+    let etaPage = 0;
+    let tickerPage = 0;
+    let boardElapsedMs = 0;
+    let boardPaused = false;
+    let allEtaItems = [];
+    let allTickerItems = [];
+
+    function computeDynamicPageSizes() {
+      const etaEl = document.getElementById("eta-list");
+      const tickEl = document.getElementById("ticker-list");
+      if (etaEl && etaEl.clientHeight > 120) {
+        // Each compact eta-row is ~47px + 5px gap = ~52px
+        ETA_PAGE_SIZE = Math.max(6, Math.min(14, Math.floor((etaEl.clientHeight + 5) / 52)));
+      }
+      if (tickEl && tickEl.clientHeight > 80) {
+        // Each compact ticker-row is ~31px + 5px gap = ~36px
+        TICKER_PAGE_SIZE = Math.max(4, Math.min(12, Math.floor((tickEl.clientHeight + 5) / 36)));
+      }
+    }
+
+    function fmtINR(liters) {
+      const val = Math.abs(liters) * dieselRate;
+      if (val >= 100000) return "₹" + (val / 100000).toFixed(2) + " L";
+      return "₹" + Math.round(val).toLocaleString("en-IN");
+    }
+
+    function applyTvTheme(theme, rerender = true) {
+      tvTheme = theme;
+      document.body.classList.toggle("tv-light", theme === "light");
+      try { localStorage.setItem("cortex_f_tv_theme", theme); } catch (_) {}
+      const btn = document.getElementById("tv-theme-btn");
+      if (btn) {
+        btn.title = theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode";
+        btn.innerHTML = `<i data-lucide="${theme === 'light' ? 'moon' : 'sun'}"></i>`;
+      }
+      if (rerender && tvData) renderTvChart(tvData);
+      lucide.createIcons();
+    }
+
+    function toggleTvTheme() {
+      applyTvTheme(tvTheme === "dark" ? "light" : "dark", true);
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+    document.addEventListener("fullscreenchange", () => {
+      boardPaused = false;
+      const btn = document.getElementById("tv-fs-btn");
+      if (btn) {
+        btn.innerHTML = `<i data-lucide="${document.fullscreenElement ? 'minimize-2' : 'maximize-2'}"></i>`;
+        lucide.createIcons();
+      }
+      if (tvChart) requestAnimationFrame(() => tvChart.resize());
+      setTimeout(() => {
+        computeDynamicPageSizes();
+        if (allEtaItems.length) renderEtaBoardPage(false);
+        if (allTickerItems.length) renderTickerBoardPage(false);
+      }, 120);
+    });
+    window.addEventListener("resize", () => {
+      computeDynamicPageSizes();
+      if (allEtaItems.length) renderEtaBoardPage(false);
+      if (allTickerItems.length) renderTickerBoardPage(false);
+    });
+
+    function tickClock() {
+      const now = new Date();
+      const istStr = now.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour12: false });
+      document.getElementById("tv-clock").textContent = istStr + " IST";
+      countdown--;
+      if (countdown <= 0) {
+        countdown = 60;
+        loadTvData(false);
+      }
+      document.getElementById("tv-refresh-pill").textContent = `Sync ${countdown}s`;
+    }
+
+    async function loadTvData(showOverlay = false) {
+      const tok = localStorage.getItem("cortex_f_token");
+      const exp = Number(localStorage.getItem("cortex_f_token_exp") || "0");
+      if (!tok || (exp && exp * 1000 <= Date.now() + 15000)) {
+        window.location.replace("/login?next=/tv");
+        return;
+      }
+      dieselRate = parseFloat(localStorage.getItem("cortex_f_diesel_rate") || "98.38") || 98.38;
+      document.getElementById("tv-rate-chip").textContent = `₹${dieselRate.toFixed(2)}/L`;
+      if (showOverlay) document.getElementById("tv-loading").classList.remove("hidden");
+      try {
+        const res = await fetch("/api/cortex/tv-monitor", { headers: { Authorization: `Bearer ${tok}` } });
+        if (res.status === 401) {
+          localStorage.removeItem("cortex_f_token");
+          window.location.replace("/login?next=/tv");
+          return;
+        }
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        tvData = await res.json();
+        countdown = 60;
+        renderAll(tvData);
+      } catch (err) {
+        console.error("TV Monitor load err:", err);
+      } finally {
+        document.getElementById("tv-loading").classList.add("hidden");
+      }
+    }
+
+    function pctDelta(cur, prev) {
+      if (!prev || prev <= 0) return null;
+      return ((cur - prev) / prev) * 100;
+    }
+
+    function renderAll(d) {
+      const curShiftObj = d.shifts.find(s => s.isCurrent) || d.shifts[0];
+      document.getElementById("tv-shift-banner").textContent = `${curShiftObj.name.toUpperCase()} · LIVE`;
+      document.getElementById("tv-op-date").textContent = d.operationalDate;
+      document.getElementById("tv-latest-ts").textContent = `Data: ${d.latestTelemetryIst}`;
+
+      const cur = d.shiftComparison.current;
+      const prv = d.shiftComparison.previous;
+      const burnDelta = pctDelta(cur.consumedL, prv.consumedL);
+      const hrsDelta = pctDelta(cur.engineHrs, prv.engineHrs);
+      const topUrgent = d.refillQueue[0];
+
+      // 1. Render 5 Compact Walk-By Executive Answer Tiles (Strict Single-Line Height)
+      document.getElementById("hero-5-grid").innerHTML = `
+        <div class="hero-tile accent-green">
+          <div class="hero-q"><span>1. Running Now</span><span class="pill pill-green">LIVE</span></div>
+          <div class="hero-val">${d.liveFleet.runningNow} <span class="hero-unit">active</span></div>
+          <div class="hero-sub"><span><strong>${d.liveFleet.runningFuelSensors}</strong> LLS ON</span><span>·</span><span>${d.liveFleet.parked} parked</span><span>·</span><span>${d.liveFleet.reportingFuelSensors}/${d.liveFleet.totalFuelFleet} live</span></div>
+        </div>
+
+        <div class="hero-tile accent-blue">
+          <div class="hero-q"><span>2. Diesel Given</span><span class="pill pill-indigo">${d.dayTotals.refuelCount} fills</span></div>
+          <div class="hero-val">${Math.round(d.dayTotals.refueledL).toLocaleString()} <span class="hero-unit">L</span></div>
+          <div class="hero-sub"><span><strong style="color:var(--tv-strong)">${fmtINR(d.dayTotals.refueledL)}</strong></span><span>·</span><span>${cur.id}: +${Math.round(cur.refueledL).toLocaleString()} L</span></div>
+        </div>
+
+        <div class="hero-tile accent-indigo">
+          <div class="hero-q"><span>3. Hours Clicked</span><span class="pill ${hrsDelta !== null && hrsDelta >= 0 ? 'pill-green' : 'pill-amber'}">${hrsDelta !== null ? (hrsDelta >= 0 ? '+' : '') + Math.round(hrsDelta) + '% vs ' + prv.id : cur.id}</span></div>
+          <div class="hero-val">${d.dayTotals.engineHrs.toFixed(1)} <span class="hero-unit">hrs</span></div>
+          <div class="hero-sub"><span>${cur.id}: <strong style="color:var(--tv-strong)">${cur.engineHrs.toFixed(1)}h</strong></span><span>·</span><span>${prv.id}: ${prv.engineHrs.toFixed(1)}h</span></div>
+        </div>
+
+        <div class="hero-tile accent-amber">
+          <div class="hero-q"><span>4. Spend Today (INR)</span><span class="pill ${burnDelta !== null && burnDelta > 15 ? 'pill-red' : 'pill-amber'}">${burnDelta !== null ? (burnDelta >= 0 ? '+' : '') + Math.round(burnDelta) + '% vs ' + prv.id : 'LIVE'}</span></div>
+          <div class="hero-val" style="color:var(--tv-amber)">${fmtINR(d.dayTotals.consumedL)}</div>
+          <div class="hero-sub"><span><strong style="color:var(--tv-strong)">${Math.round(d.dayTotals.consumedL).toLocaleString()} L</strong> burned</span><span>·</span><span>${cur.id}: ${fmtINR(cur.consumedL)}</span></div>
+        </div>
+
+        <div class="hero-tile ${d.dayTotals.lowFuelUnder4h > 0 ? 'accent-red' : 'accent-green'}">
+          <div class="hero-q"><span>5. Next Refill ETA</span><span class="pill ${d.dayTotals.lowFuelUnder4h > 0 ? 'pill-red' : 'pill-green'}">${d.dayTotals.lowFuelUnder4h} &lt; 4h</span></div>
+          <div class="hero-val" style="color:${d.dayTotals.lowFuelUnder4h > 0 ? 'var(--tv-red)' : 'var(--tv-green)'}">${topUrgent ? topUrgent.hrsLeft.toFixed(1) + 'h' : 'All OK'} <span class="hero-unit">${topUrgent ? '· ' + topUrgent.etaClock : ''}</span></div>
+          <div class="hero-sub">${topUrgent ? '<strong style="color:var(--tv-strong)">' + topUrgent.name + '</strong> (' + topUrgent.currentL.toFixed(0) + ' L)' : 'No urgent refills due'}</div>
+        </div>
+      `;
+
+      // 2. Render 3-Shift Breakdown Cards
+      document.getElementById("tv-shift-vs-pill").textContent = `${cur.id} (Now) vs ${d.previousShiftLabel}`;
+      document.getElementById("shifts-3-grid").innerHTML = d.shifts.map(s => {
+        const stPill = s.status === "LIVE"
+          ? `<span class="pill pill-green"><span class="pulse-dot" style="width:6px;height:6px"></span>LIVE NOW</span>`
+          : s.status === "DONE"
+            ? `<span class="pill pill-neutral">COMPLETED</span>`
+            : `<span class="pill pill-neutral">UPCOMING</span>`;
+        return `
+          <div class="shift-card ${s.isCurrent ? 'live' : ''}">
+            <div class="shift-card-head">
+              <div>
+                <div class="shift-name">${s.name}</div>
+                <div class="shift-time mono">${s.short} IST · ${s.activeMachines} units</div>
+              </div>
+              ${stPill}
+            </div>
+            <div class="shift-metrics">
+              <div class="sm-box">
+                <div class="sm-lbl">Consumed</div>
+                <div class="sm-val">${Math.round(s.consumedL).toLocaleString()} L</div>
+                <div class="sm-sub">${fmtINR(s.consumedL)}</div>
+              </div>
+              <div class="sm-box">
+                <div class="sm-lbl">Hours Run</div>
+                <div class="sm-val">${s.engineHrs.toFixed(1)} h</div>
+                <div class="sm-sub">${s.engineHrs > 0 ? (s.consumedL / s.engineHrs).toFixed(1) + ' L/hr' : '—'}</div>
+              </div>
+              <div class="sm-box">
+                <div class="sm-lbl">Diesel Given</div>
+                <div class="sm-val" style="color:var(--tv-green)">+${Math.round(s.refueledL).toLocaleString()} L</div>
+                <div class="sm-sub">${s.refuelCount} fills</div>
+              </div>
+              <div class="sm-box">
+                <div class="sm-lbl">Alerts Pushed</div>
+                <div class="sm-val" style="color:${s.alerts > 0 ? 'var(--tv-red)' : 'var(--tv-muted)'}">${s.alerts}</div>
+                <div class="sm-sub">${s.drainsL > 0 ? '-' + s.drainsL.toFixed(1) + ' L drain' : 'Clean'}</div>
+              </div>
+            </div>
+            <div class="shift-foot">
+              <span>Cumulative Day Burn</span>
+              <strong class="mono" style="color:var(--tv-strong)">${Math.round(s.cumulativeL).toLocaleString()} L (${fmtINR(s.cumulativeL)})</strong>
+            </div>
+          </div>`;
+      }).join("");
+
+      // 3. Render Fair Hour-for-Hour Shift Pace Verdict (Current Shift Hr 1..N vs Previous Shift Hr 1..N)
+      const hrsEl = d.shiftComparison.elapsedHours || 1;
+      const cSame = cur.sameHrConsumedL ?? cur.consumedL;
+      const pSame = prv.sameHrConsumedL ?? prv.consumedL;
+      const pacePct = pctDelta(cSame, pSame);
+      const cEngSame = cur.sameHrEngineHrs ?? cur.engineHrs;
+      const pEngSame = prv.sameHrEngineHrs ?? prv.engineHrs;
+      const engPacePct = pctDelta(cEngSame, pEngSame);
+
+      document.getElementById("leg-cur-shift").textContent = `${cur.id} Now (Hr 1–${hrsEl})`;
+      document.getElementById("leg-prv-shift").textContent = `${prv.id} Prev (Full 8h)`;
+
+      const vPill = document.getElementById("pace-verdict-pill");
+      if (pacePct === null) {
+        vPill.className = "pill pill-indigo";
+        vPill.textContent = `${cur.id} · Hour ${hrsEl} of 8`;
+      } else if (pacePct > 8) {
+        vPill.className = "pill pill-amber";
+        vPill.textContent = `${cur.id} burning +${Math.round(pacePct)}% faster than ${prv.id}`;
+      } else if (pacePct < -8) {
+        vPill.className = "pill pill-green";
+        vPill.textContent = `${cur.id} saving ${Math.abs(Math.round(pacePct))}% vs ${prv.id}`;
+      } else {
+        vPill.className = "pill pill-green";
+        vPill.textContent = `${cur.id} on par with ${prv.id} (${pacePct >= 0 ? '+' : ''}${Math.round(pacePct)}%)`;
+      }
+
+      document.getElementById("pace-verdict-sub").textContent =
+        `Fair same-hour comparison: First ${hrsEl} hr${hrsEl > 1 ? 's' : ''} of ${cur.id} vs. first ${hrsEl} hr${hrsEl > 1 ? 's' : ''} of ${prv.id} — line ABOVE dashed = faster burn`;
+
+      document.getElementById("pace-strip").innerHTML = `
+        <div class="pace-card">
+          <div class="pace-k">Same-Hour Fuel Burn (Hr 1–${hrsEl})</div>
+          <div class="pace-v tabular">${Math.round(cSame).toLocaleString()} L <span class="pill ${pacePct !== null && pacePct > 10 ? 'pill-amber' : 'pill-green'}">${pacePct !== null ? (pacePct >= 0 ? '+' : '') + Math.round(pacePct) + '%' : '—'}</span></div>
+          <div class="pace-s">Previous shift (${prv.id}) was at <strong style="color:var(--tv-strong)">${Math.round(pSame).toLocaleString()} L</strong> at Hr ${hrsEl}</div>
+        </div>
+        <div class="pace-card">
+          <div class="pace-k">Same-Hour Spend (INR)</div>
+          <div class="pace-v tabular" style="color:var(--tv-amber)">${fmtINR(cSame)}</div>
+          <div class="pace-s">Previous shift (${prv.id}) spend at Hr ${hrsEl}: <strong style="color:var(--tv-strong)">${fmtINR(pSame)}</strong></div>
+        </div>
+        <div class="pace-card">
+          <div class="pace-k">Same-Hour Engine Run (Hr 1–${hrsEl})</div>
+          <div class="pace-v tabular">${cEngSame.toFixed(1)} hrs <span class="pill ${engPacePct !== null && engPacePct >= 0 ? 'pill-green' : 'pill-amber'}">${engPacePct !== null ? (engPacePct >= 0 ? '+' : '') + Math.round(engPacePct) + '%' : '—'}</span></div>
+          <div class="pace-s">Previous shift (${prv.id}) had <strong style="color:var(--tv-strong)">${pEngSame.toFixed(1)} hrs</strong> by Hr ${hrsEl}</div>
+        </div>
+      `;
+
+      // 4. Populate Airport-Board Auto-Flip Lists (Refill ETA + Alerts/Refuels)
+      const urgentCnt = d.refillQueue.filter(x => x.urgency === "CRITICAL").length;
+      const soonCnt = d.refillQueue.filter(x => x.urgency === "SOON").length;
+      document.getElementById("tv-urgent-pill").textContent = `${urgentCnt} <4h · ${soonCnt} 4–8h`;
+      allEtaItems = d.refillQueue || [];
+      document.getElementById("eta-sub-txt").textContent = `All ${allEtaItems.length} active equipment · Flips every ${BOARD_FLIP_SEC}s`;
+      if (etaPage * ETA_PAGE_SIZE >= allEtaItems.length) etaPage = 0;
+
+      const lowFuelRows = d.refillQueue.filter(x => x.urgency === "CRITICAL").map(x => `
+        <div class="ticker-row" style="border-left:3px solid var(--tv-amber)">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            <span class="pill pill-amber">LOW FUEL</span>
+            <strong style="color:var(--tv-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${x.name}</strong>
+          </div>
+          <span class="mono" style="color:var(--tv-amber);font-weight:600;white-space:nowrap">${x.currentL.toFixed(0)} L (~${x.hrsLeft.toFixed(1)}h)</span>
+        </div>
+      `);
+      const evRows = (d.recentEvents || []).slice(0, 30).map(e => `
+        <div class="ticker-row" style="${e.isDrain ? 'border-left:3px solid var(--tv-red)' : ''}">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            <span class="pill ${e.isDrain ? 'pill-red' : 'pill-green'}">${e.isDrain ? 'DRAIN -' : 'REFUEL +'}${e.volume.toFixed(0)} L</span>
+            <strong style="color:var(--tv-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${e.vehicle}</strong>
+            <span class="pill pill-neutral">${e.shift}</span>
+          </div>
+          <span class="mono" style="color:var(--tv-muted);font-size:11px;white-space:nowrap">${(e.startTime || '').slice(11, 16)}</span>
+        </div>
+      `);
+      allTickerItems = [...lowFuelRows, ...evRows];
+      computeDynamicPageSizes();
+      if (tickerPage * TICKER_PAGE_SIZE >= allTickerItems.length) tickerPage = 0;
+
+      renderEtaBoardPage(false);
+      renderTickerBoardPage(false);
+      renderTvChart(d);
+      lucide.createIcons();
+    }
+
+    function renderDots(elId, total, current) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      el.innerHTML = Array.from({ length: Math.min(total, 8) }, (_, i) =>
+        `<span class="board-dot ${i === current ? 'active' : ''}"></span>`
+      ).join("");
+    }
+
+    function renderEtaBoardPage(animate = true) {
+      const totalPages = Math.max(1, Math.ceil(allEtaItems.length / ETA_PAGE_SIZE));
+      etaPage = etaPage % totalPages;
+      const slice = allEtaItems.slice(etaPage * ETA_PAGE_SIZE, (etaPage + 1) * ETA_PAGE_SIZE);
+      const container = document.getElementById("eta-list");
+      container.classList.remove("board-flip");
+      if (animate) void container.offsetWidth;
+      container.innerHTML = slice.map(eq => {
+        const cls = eq.urgency === "CRITICAL" ? "crit" : eq.urgency === "SOON" ? "soon" : "";
+        const col = eq.urgency === "CRITICAL" ? "var(--tv-red)" : eq.urgency === "SOON" ? "var(--tv-amber)" : "var(--tv-green)";
+        return `
+          <div class="eta-row ${cls}">
+            <div style="min-width:0">
+              <div class="eta-name">
+                <span style="width:7px;height:7px;border-radius:50%;background:${eq.runningNow ? 'var(--tv-green)' : 'var(--tv-faint)'};flex-shrink:0"></span>
+                <span style="overflow:hidden;text-overflow:ellipsis">${eq.name}</span>
+              </div>
+              <div class="eta-sub">${eq.site} · ${eq.assetClass} · ${eq.burnRate} L/hr</div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:11px">
+                <strong class="mono" style="color:var(--tv-strong)">${eq.currentL.toFixed(0)} L</strong>
+                <span class="mono" style="color:var(--tv-muted)">${eq.pctRem}%</span>
+              </div>
+              <div class="eta-bar-track"><div class="eta-bar-fill" style="width:${Math.min(100, eq.pctRem)}%;background:${col}"></div></div>
+            </div>
+            <div class="eta-badge-col">
+              <div class="eta-hrs" style="color:${col}">~${eq.hrsLeft.toFixed(1)} hrs</div>
+              <div class="eta-clock mono">${eq.etaClock}</div>
+            </div>
+          </div>`;
+      }).join("") || `<div style="padding:18px;text-align:center;color:var(--tv-muted)">No active equipment requiring refill soon.</div>`;
+      if (animate) container.classList.add("board-flip");
+      renderDots("eta-dots", totalPages, etaPage);
+      document.getElementById("eta-page-txt").textContent = `${etaPage + 1}/${totalPages}`;
+    }
+
+    function renderTickerBoardPage(animate = true) {
+      const totalPages = Math.max(1, Math.ceil(allTickerItems.length / TICKER_PAGE_SIZE));
+      tickerPage = tickerPage % totalPages;
+      const slice = allTickerItems.slice(tickerPage * TICKER_PAGE_SIZE, (tickerPage + 1) * TICKER_PAGE_SIZE);
+      const container = document.getElementById("ticker-list");
+      container.classList.remove("board-flip");
+      if (animate) void container.offsetWidth;
+      container.innerHTML = slice.join("") || `<div style="padding:16px;text-align:center;color:var(--tv-muted)">No recent alerts or refuel events.</div>`;
+      if (animate) container.classList.add("board-flip");
+      renderDots("tick-dots", totalPages, tickerPage);
+      document.getElementById("tick-page-txt").textContent = `${tickerPage + 1}/${totalPages}`;
+    }
+
+    function tickAirportBoard() {
+      if (boardPaused || (!allEtaItems.length && !allTickerItems.length)) return;
+      boardElapsedMs += 100;
+      const pct = Math.min(100, (boardElapsedMs / (BOARD_FLIP_SEC * 1000)) * 100);
+      const ep = document.getElementById("eta-progress");
+      const tp = document.getElementById("tick-progress");
+      if (ep) ep.style.width = pct + "%";
+      if (tp) tp.style.width = pct + "%";
+      if (boardElapsedMs >= BOARD_FLIP_SEC * 1000) {
+        boardElapsedMs = 0;
+        if (Math.ceil(allEtaItems.length / ETA_PAGE_SIZE) > 1) {
+          etaPage++;
+          renderEtaBoardPage(true);
+        }
+        if (Math.ceil(allTickerItems.length / TICKER_PAGE_SIZE) > 1) {
+          tickerPage++;
+          renderTickerBoardPage(true);
+        }
+      }
+    }
+
+    function renderTvChart(d) {
+      if (tvChart) tvChart.destroy();
+      const isLight = tvTheme === "light";
+      const grid = isLight ? "#EEF2F7" : "#1E293B";
+      const tick = isLight ? "#64748B" : "#94A3B8";
+      const race = (d.shiftComparison && d.shiftComparison.race8h) || [];
+      const curId = d.shiftComparison.current.id;
+      const prvId = d.shiftComparison.previous.id;
+
+      tvChart = new Chart(document.getElementById("tvCumChart"), {
+        type: "line",
+        data: {
+          labels: race.map(r => r.label),
+          datasets: [
+            {
+              label: `${curId} (Current Shift)`,
+              data: race.map(r => r.curCum),
+              borderColor: "#5B5CF6",
+              backgroundColor: isLight ? "rgba(91,92,246,0.12)" : "rgba(91,92,246,0.18)",
+              fill: true,
+              borderWidth: 3,
+              tension: 0.3,
+              pointRadius: race.map((r, i) => (r.curCum !== null && (i === race.length - 1 || race[i + 1]?.curCum === null)) ? 6.5 : 3.5),
+              pointBackgroundColor: "#5B5CF6",
+              pointBorderColor: isLight ? "#FFFFFF" : "#0B0F19",
+              pointBorderWidth: 2
+            },
+            {
+              label: `${prvId} (Previous Shift)`,
+              data: race.map(r => r.prvCum),
+              borderColor: isLight ? "#64748B" : "#94A3B8",
+              borderDash: [7, 5],
+              fill: false,
+              borderWidth: 2.2,
+              tension: 0.3,
+              pointRadius: 3,
+              pointBackgroundColor: isLight ? "#64748B" : "#94A3B8"
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: "#0F172A",
+              titleColor: "#F8FAFC",
+              bodyColor: "#E2E8F0",
+              borderColor: "#1E293B",
+              borderWidth: 1,
+              padding: 10,
+              callbacks: {
+                label: ctx => {
+                  const v = ctx.parsed.y;
+                  if (v === null || v === undefined) return "";
+                  return ` ${ctx.dataset.label}: ${Math.round(v).toLocaleString()} L (${fmtINR(v)})`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              border: { display: false },
+              ticks: { color: tick, font: { size: 12, weight: 600 } },
+              grid: { display: false }
+            },
+            y: {
+              beginAtZero: true,
+              border: { display: false },
+              ticks: {
+                color: tick,
+                font: { size: 11 },
+                maxTicksLimit: 5,
+                callback: v => v >= 1000 ? (v / 1000).toFixed(1) + "k L" : v + " L"
+              },
+              grid: { color: grid }
+            }
+          }
+        }
+      });
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      Chart.defaults.font.family = "'Inter', sans-serif";
+      applyTvTheme(tvTheme, false);
+      loadTvData(true);
+      tickClock();
+      setInterval(tickClock, 1000);
+      setInterval(tickAirportBoard, 100);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python bytecode & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local runtime state & archives
+*.zip
+cortex-f-dashboard/custom_geofences.json
+cortex-f-dashboard/trip_pattern_repo.json
+.DS_Store
+Thumbs.db

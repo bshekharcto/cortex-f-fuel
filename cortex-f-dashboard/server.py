@@ -1,0 +1,2428 @@
+"""Cortex-F | Fuel & Fleet Intelligence — FastAPI Backend & Static Host."""
+import asyncio
+import csv
+import json
+import math
+import sys
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Body, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DASH_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
+
+app = FastAPI(title="Cortex-F | Fuel & Fleet Intelligence API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+client = CognectoClient()
+
+# Simple in-memory TTL cache (10 minutes) so switching back to a range is instant
+_CACHE: dict[str, tuple[float, dict]] = {}
+CACHE_TTL_SEC = 600
+
+
+def _cache_get(key: str):
+    item = _CACHE.get(key)
+    if item and (time.time() - item[0]) < CACHE_TTL_SEC:
+        return item[1]
+    return None
+
+
+def _cache_set(key: str, val: dict):
+    _CACHE[key] = (time.time(), val)
+
+
+def _load_csv_map(filename: str, key_col: str) -> dict[str, dict]:
+    p = DASH_DIR / "data" / filename
+    if not p.exists():
+        p = ROOT_DIR / filename
+    out: dict[str, dict] = {}
+    if p.exists():
+        with p.open("r", encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                k = (r.get(key_col) or "").strip().upper()
+                if k:
+                    out[k] = r
+    return out
+
+
+# Load static WCL MySQL/Timestream voltage & cutoff audit maps once on startup
+CUTOFF_MAP = _load_csv_map("wcl_final_cutoff_voltages_all_79.csv", "Equipment")
+M10 = _load_csv_map("wcl_imei_by_imei_cutoff_audit_10d.csv", "name")
+M7V = _load_csv_map("wcl_live_voltage_7d_audit.csv", "name")
+M7S = _load_csv_map("wcl_all_active_7d_summary.csv", "name")
+M365 = _load_csv_map("wcl_offline_365d_historical_audit.csv", "name")
+
+
+def smart_downsample(pts: list, max_pts: int = 240) -> list:
+    if not pts or len(pts) <= max_pts:
+        return pts
+    keep = {0, len(pts) - 1}
+    for i in range(1, len(pts)):
+        try:
+            if abs(float(pts[i][1]) - float(pts[i - 1][1])) >= 15.0:
+                keep.add(i - 1)
+                keep.add(i)
+        except Exception:
+            pass
+    step = max(1, len(pts) // max_pts)
+    for i in range(0, len(pts), step):
+        keep.add(i)
+    return [pts[i] for i in sorted(keep)]
+
+
+def extract_ign_transitions(ign_pts: list) -> list:
+    if not ign_pts:
+        return []
+    out = []
+    prev = None
+    for p in ign_pts:
+        if not isinstance(p, (list, tuple)) or len(p) < 2:
+            continue
+        state = int(float(p[1]) > 0)
+        if prev is None or state != prev:
+            out.append([p[0], state])
+            prev = state
+    return out
+
+
+def _auth_scope(authorization: str | None) -> str:
+    if not authorization:
+        return "default"
+    tok = authorization.split(" ", 1)[1].strip() if " " in authorization else authorization.strip()
+    claims = decode_jwt_payload(tok)
+    return str(claims.get("userName") or claims.get("sub") or "user").strip()
+
+
+@app.post("/api/cortex/auth/login")
+async def cortex_login(body: dict = Body(...)):
+    """Authenticate any Cognecto Beta user (WCLAdmin, FortuneStonesAdmin, etc.) against api.cognecto.com."""
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="Username and password are required")
+    return await client.login(username, password, cache=False)
+
+
+async def _get_omnicomm_assets(authorization: str | None = None) -> list[dict]:
+    scope = _auth_scope(authorization)
+    ck = f"omnicomm_assets:{scope}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached["items"]
+    assets = await client.request("GET", "/omnicomm/omnicomm-asset", incoming_auth=authorization)
+    if not isinstance(assets, list):
+        assets = []
+    _cache_set(ck, {"items": assets})
+    return assets
+
+
+@app.get("/api/cortex/wcl-fuel")
+async def get_wcl_fuel(
+    startDate: str = Query(..., description="YYYY-MM-DD"),
+    endDate: str = Query(..., description="YYYY-MM-DD"),
+    authorization: str | None = Header(default=None),
+):
+    scope = _auth_scope(authorization)
+    cache_key = f"wcl_fuel:{scope}:{startDate}:{endDate}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {**cached, "fromCache": True}
+
+    try:
+        assets = await _get_omnicomm_assets(authorization)
+        asset_ids = [a["id"] for a in assets if a.get("id")]
+
+        async def fetch_mileage():
+            rows = []
+            chunks = [asset_ids[i : i + 50] for i in range(0, len(asset_ids), 50)]
+            results = await asyncio.gather(
+                *[
+                    client.request(
+                        "POST",
+                        "/omnicomm/fuel-mileage-chart",
+                        json_body={"startDate": startDate, "endDate": endDate, "assetIds": ch},
+                        incoming_auth=authorization,
+                    )
+                    for ch in chunks
+                ],
+                return_exceptions=True,
+            )
+            for r in results:
+                if isinstance(r, list):
+                    rows.extend(r)
+            return rows
+
+        summary_res, daily_res, mileage_res, events_res, report_res = await asyncio.gather(
+            client.request(
+                "POST",
+                "/omnicomm/dashboard-summary",
+                json_body={"startDate": startDate, "endDate": endDate, "assetIds": asset_ids},
+                incoming_auth=authorization,
+            ),
+            client.request(
+                "POST",
+                "/omnicomm/daily-consumption-breakdown",
+                json_body={"startDate": startDate, "endDate": endDate, "assetIds": asset_ids, "view": "DAILY"},
+                incoming_auth=authorization,
+            ),
+            fetch_mileage(),
+            client.request(
+                "GET",
+                "/omnicomm/fuel-events",
+                params={"startDate": startDate, "endDate": endDate},
+                incoming_auth=authorization,
+            ),
+            client.request(
+                "POST",
+                "/omnicomm/fuel-consumption-report",
+                json_body={"startDate": startDate, "endDate": endDate},
+                incoming_auth=authorization,
+            ),
+            return_exceptions=True,
+        )
+
+        summary_rows = summary_res if isinstance(summary_res, list) else []
+        daily_rows = daily_res if isinstance(daily_res, list) else []
+        mileage_rows = mileage_res if isinstance(mileage_res, list) else []
+        fuel_events = events_res if isinstance(events_res, list) else []
+        consumption_report = report_res if isinstance(report_res, dict) else {}
+
+        sum_by_name = {(s.get("assetName") or "").strip(): s for s in summary_rows if s.get("assetName")}
+        merged_assets = []
+        for a in assets:
+            nm = (a.get("name") or "").strip()
+            k = nm.upper()
+            s = sum_by_name.get(nm, {})
+            cm = CUTOFF_MAP.get(k, {})
+            r10, r7v, r7s, r365 = M10.get(k, {}), M7V.get(k, {}), M7S.get(k, {}), M365.get(k, {})
+            merged_assets.append({
+                "id": a.get("id"),
+                "name": nm,
+                "site": (a.get("siteName") or "Unassigned").strip(),
+                "assetClass": (a.get("assetClassName") or "Other").strip(),
+                "capacity": a.get("assetCapacity") or 0,
+                "isFuelSensorInstalled": bool(a.get("isFuelSensorInstalled")),
+                "initialFuelLevel": round(float(s.get("initialFuelLevel") or 0), 1),
+                "currentFuelLevel": round(float(s.get("currentFuelLevel") or 0), 1),
+                "netChange": round(float(s.get("netChange") or 0), 1),
+                "totalFuelConsumption": round(float(s.get("totalFuelConsumption") or 0), 1),
+                "avgHourlyConsumption": round(float(s.get("avgHourlyConsumption") or 0), 2),
+                "refuelingCount": int(s.get("refuelingCount") or 0),
+                "refuelingTotal": round(float(s.get("refuelingTotal") or 0), 1),
+                "drainingCount": int(s.get("drainingCount") or 0),
+                "drainingTotal": round(float(s.get("drainingTotal") or 0), 1),
+                "engineOnSec": int(float(s.get("engineOnTime") or 0)),
+                "engineIdleSec": int(float(s.get("engineIdleTime") or 0)),
+                "engineOffSec": int(float(s.get("engineOffTime") or 0)),
+                "fuelMileage": round(float(s.get("fuelMileage") or 0), 2),
+                "imei": cm.get("IMEI", ""),
+                "systemVoltage": cm.get("System", "24V"),
+                "whereToSet": cm.get("Where to Set", ""),
+                "voltageSetup": cm.get("Current Setup (Inferred)", ""),
+                "recommendedCutoff": cm.get("Set Cutoff To", ""),
+                "lastSeen": cm.get("Last Seen", ""),
+                "telemetry": {
+                    "vendor": r10.get("vendor") or r7s.get("vendor") or r365.get("vendor") or "Omnicomm",
+                    "rows7d": r7s.get("rows_7d") or r7v.get("pts_7d") or r10.get("records") or r365.get("records") or "",
+                    "activeDays7d": r7s.get("active_days_7d") or "",
+                    "spanHours": r10.get("span_hours") or "",
+                    "minV": r7s.get("min_v") or "",
+                    "maxV": r7s.get("max_v") or "",
+                    "restVBand": r7v.get("resting_v_p10_p95") or r10.get("rest_v_p10_p95") or r365.get("rest_v") or "",
+                    "movVBand": r7v.get("moving_v_p10_p90") or r10.get("mov_v_p10_p90") or r365.get("mov_v") or "",
+                    "pctStatusA7d": r7s.get("pct_status_A_7d") or "",
+                    "statusAAtMov": r7v.get("status_A_at_mov_pct") or r10.get("status_A_at_mov_pct") or r365.get("A_at_mov") or "",
+                    "statusAAtPark": r7v.get("status_A_at_park_pct") or r10.get("status_A_at_park_pct") or r365.get("A_at_park") or "",
+                    "pctStatusNWhenMov": r7s.get("pct_status_N_when_spd_gt1") or "",
+                    "movPts": r7v.get("mov_pts_7d") or r10.get("mov_pts") or r365.get("mov_pts") or "",
+                    "parkPts": r10.get("park_pts") or r365.get("park_pts") or "",
+                    "spdGt1Cnt": r7s.get("spd_gt1_cnt") or "",
+                    "maxSpd": r7s.get("max_spd") or "",
+                    "flipsPerDay": r10.get("flips_per_day") or "",
+                    "verdict": r10.get("verdict") or r365.get("verdict") or "",
+                    "reason": r10.get("reason") or r365.get("cutoff_action") or "",
+                },
+            })
+
+        payload = {
+            "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "dateRange": {"start": startDate, "end": endDate, "eventsStart": startDate},
+            "tenant": "WCL (Western Coalfields Limited)",
+            "source": "Live Cognecto Beta API (api.cognecto.com)",
+            "assets": merged_assets,
+            "dailyBreakdown": [
+                {
+                    "date": datetime.fromtimestamp(r[0], tz=timezone.utc).strftime("%Y-%m-%d"),
+                    "consumption": round(float(r[1] or 0), 1),
+                    "engineHours": round(float(r[2] or 0) / 100.0, 2),
+                    "avgHourlyConsumption": round(float(r[3] or 0) / 100.0, 2),
+                }
+                for r in daily_rows
+                if isinstance(r, list) and len(r) >= 4 and r[0]
+            ],
+            "mileageScatter": mileage_rows,
+            "fuelEvents": fuel_events,
+            "consumptionReport": consumption_report,
+            "chartSeries": {},
+            "fromCache": False,
+        }
+        _cache_set(cache_key, payload)
+        return payload
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream WCL API error: {exc}") from exc
+
+
+@app.get("/api/cortex/asset-curve")
+async def get_asset_curve(
+    assetId: int = Query(...),
+    startDate: str = Query(...),
+    endDate: str = Query(...),
+    authorization: str | None = Header(default=None),
+):
+    scope = _auth_scope(authorization)
+    cache_key = f"curve:{scope}:{assetId}:{startDate}:{endDate}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        res = await client.request(
+            "POST",
+            "/omnicomm/chartData",
+            json_body={
+                "parameter": "Fuel Tank (in ltr)",
+                "status": "Normal",
+                "startDateTime": f"{startDate} 00:00:00",
+                "endDateTime": f"{endDate} 23:59:59",
+                "assetIds": [assetId],
+            },
+            incoming_auth=authorization,
+        )
+        entry = None
+        if isinstance(res, dict) and res:
+            entry = res if "canData" in res else next(iter(res.values()))
+        if not isinstance(entry, dict) or not entry.get("canData"):
+            out = {"canData": [], "ignitionTransitions": [], "rawPointCount": 0}
+            _cache_set(cache_key, out)
+            return out
+
+        raw_can = entry.get("canData") or []
+        raw_ign = entry.get("ignitionData") or []
+        ign_tr = extract_ign_transitions(raw_ign)
+        out = {
+            "canData": smart_downsample(raw_can, max_pts=240),
+            "ignitionTransitions": ign_tr[:200],
+            "minValue": entry.get("minValue"),
+            "maxValue": entry.get("maxValue"),
+            "averageValue": entry.get("averageValue"),
+            "totalSum": entry.get("totalSum"),
+            "updatedDate": entry.get("updatedDate"),
+            "rawPointCount": len(raw_can),
+            "rawIgnCount": len(ign_tr),
+        }
+        _cache_set(cache_key, out)
+        return out
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"chartData error: {exc}") from exc
+
+
+@app.get("/api/cortex/tv-monitor")
+async def get_tv_monitor(authorization: str | None = Header(default=None)):
+    """Live 3-Shift Office TV Wallboard feed (cached 60s)."""
+    scope = _auth_scope(authorization)
+    cache_key = f"tv_monitor_live:{scope}"
+    item = _CACHE.get(cache_key)
+    if item and (time.time() - item[0]) < 60:
+        return {**item[1], "fromCache": True}
+
+    try:
+        from datetime import timedelta
+
+        # IST = UTC + 5:30 (WCL Maharashtra / MP operating timezone)
+        ist = timezone(timedelta(hours=5, minutes=30))
+        now_ist = datetime.now(ist)
+        today_str = now_ist.strftime("%Y-%m-%d")
+        yest_str = (now_ist - timedelta(days=1)).strftime("%Y-%m-%d")
+        start_3d = (now_ist - timedelta(days=2)).strftime("%Y-%m-%d")
+
+        assets = await _get_omnicomm_assets(authorization)
+        asset_ids = [a["id"] for a in assets if a.get("id")]
+        asset_meta = {(a.get("name") or "").strip(): a for a in assets}
+
+        # Parallel live calls: status-count, 3-day summary (for reliable L/hr burn rate), today+yest events, and 48h high-res chartData
+        status_res, sum3_res, ev_res, chart_res = await asyncio.gather(
+            client.request("GET", "/asset/status-count", params={"siteIds": ""}, incoming_auth=authorization),
+            client.request(
+                "POST",
+                "/omnicomm/dashboard-summary",
+                json_body={"startDate": start_3d, "endDate": today_str, "assetIds": asset_ids},
+                incoming_auth=authorization,
+            ),
+            client.request(
+                "GET",
+                "/omnicomm/fuel-events",
+                params={"startDate": yest_str, "endDate": today_str},
+                incoming_auth=authorization,
+            ),
+            client.request(
+                "POST",
+                "/omnicomm/chartData",
+                json_body={
+                    "parameter": "Fuel Tank (in ltr)",
+                    "status": "Normal",
+                    "startDateTime": f"{yest_str} 00:00:00",
+                    "endDateTime": f"{today_str} 23:59:59",
+                    "assetIds": asset_ids,
+                },
+                incoming_auth=authorization,
+            ),
+            return_exceptions=True,
+        )
+
+        status_counts = status_res if isinstance(status_res, dict) else {}
+        sum3_rows = sum3_res if isinstance(sum3_res, list) else []
+        fuel_events = ev_res if isinstance(ev_res, list) else []
+        chart_map = chart_res if isinstance(chart_res, dict) else {}
+
+        # Determine active operational day: use today if it has data, else latest date present in chart_map
+        all_ts_ms = []
+        for entry in chart_map.values():
+            if isinstance(entry, dict) and entry.get("canData"):
+                for p in entry["canData"][:5]:
+                    if isinstance(p, (list, tuple)) and len(p) >= 2:
+                        all_ts_ms.append(int(p[0]))
+        if all_ts_ms:
+            latest_dt_ist = datetime.fromtimestamp(max(all_ts_ms) / 1000.0, tz=ist)
+        else:
+            latest_dt_ist = now_ist
+
+        # India Mining Operational Day runs 06:00 IST -> 06:00 IST next morning:
+        # Shift 1 (Morning): 06:00 - 14:00 | Shift 2 (Evening): 14:00 - 22:00 | Shift 3 (Night): 22:00 - 06:00
+        if latest_dt_ist.hour >= 6:
+            op_day_start = datetime(latest_dt_ist.year, latest_dt_ist.month, latest_dt_ist.day, 6, 0, 0, tzinfo=ist)
+        else:
+            yest_dt = latest_dt_ist - timedelta(days=1)
+            op_day_start = datetime(yest_dt.year, yest_dt.month, yest_dt.day, 6, 0, 0, tzinfo=ist)
+        op_day_str = op_day_start.strftime("%Y-%m-%d")
+        prev_day_start = op_day_start - timedelta(days=1)
+
+        shift_defs = [
+            {"id": "S1", "name": "Shift 1 (Morning)", "short": "S1 · 06–14", "startHr": 6, "endHr": 14},
+            {"id": "S2", "name": "Shift 2 (Evening)", "short": "S2 · 14–22", "startHr": 14, "endHr": 22},
+            {"id": "S3", "name": "Shift 3 (Night)", "short": "S3 · 22–06", "startHr": 22, "endHr": 6},
+        ]
+
+        def hr_to_shift(hr: int) -> str:
+            if 6 <= hr < 14:
+                return "S1"
+            if 14 <= hr < 22:
+                return "S2"
+            return "S3"
+
+        def dt_to_op_slot(dt_obj: datetime) -> int:
+            """0..23 offset from 06:00 IST operational day start."""
+            return (dt_obj.hour - 6) % 24
+
+        cur_hr = latest_dt_ist.hour
+        cur_slot = dt_to_op_slot(latest_dt_ist)
+        current_shift_id = hr_to_shift(cur_hr)
+        shift_order = ["S1", "S2", "S3"]
+        cur_idx = shift_order.index(current_shift_id)
+        prev_shift_id = shift_order[(cur_idx - 1) % 3]
+        prev_shift_is_yesterday = (cur_idx == 0)
+
+        # Initialize 24 operational-day hourly slots + 8-hour per-shift pace arrays (today & yesterday)
+        hourly_burn = [0.0] * 24
+        hourly_refuel = [0.0] * 24
+        hourly_hrs = [0.0] * 24
+        shift_hr_burn_today = {s["id"]: [0.0] * 8 for s in shift_defs}
+        shift_hr_burn_yest = {s["id"]: [0.0] * 8 for s in shift_defs}
+        shift_hr_hrs_today = {s["id"]: [0.0] * 8 for s in shift_defs}
+        shift_hr_hrs_yest = {s["id"]: [0.0] * 8 for s in shift_defs}
+
+        def dt_to_shift_hr_idx(dt_obj: datetime, sid: str) -> int:
+            start_h = 6 if sid == "S1" else (14 if sid == "S2" else 22)
+            return (dt_obj.hour - start_h) % 8
+
+        def new_shift_agg():
+            return {"consumed": 0.0, "refueled": 0.0, "refuelCount": 0, "engineHrs": 0.0, "alerts": 0, "drainsL": 0.0, "activeAssets": set()}
+
+        shifts_today = {s["id"]: new_shift_agg() for s in shift_defs}
+        shifts_yest = {s["id"]: new_shift_agg() for s in shift_defs}
+
+        # Real-time running count & latest tank levels from chart_map
+        running_fuel_assets = 0
+        reporting_fuel_assets = 0
+        latest_level_map: dict[str, tuple[float, float, int]] = {}  # name -> (currL, maxL, ignState)
+        latest_cutoff_ms = max(all_ts_ms) - (45 * 60 * 1000) if all_ts_ms else 0
+
+        for raw_name, entry in chart_map.items():
+            if not isinstance(entry, dict):
+                continue
+            nm = raw_name.strip()
+            can_pts = entry.get("canData") or []
+            ign_pts = entry.get("ignitionData") or []
+            if not can_pts:
+                continue
+
+            # Sort chronologically ascending
+            pts = sorted([(int(p[0]), float(p[1])) for p in can_pts if len(p) >= 2], key=lambda x: x[0])
+            igns = sorted([(int(p[0]), int(float(p[1]) > 0)) for p in ign_pts if len(p) >= 2], key=lambda x: x[0])
+
+            reporting_fuel_assets += 1
+            curr_ts, curr_l = pts[-1]
+            max_l = float(entry.get("maxValue") or max(p[1] for p in pts))
+            curr_ign = igns[-1][1] if igns else 0
+            if curr_ign == 1 and curr_ts >= latest_cutoff_ms:
+                running_fuel_assets += 1
+            latest_level_map[nm] = (curr_l, max_l, curr_ign)
+
+            # Anti-slosh true fuel consumption: downsample each machine to 30-minute median buckets,
+            # then compute net drop between smoothed buckets (eliminates dumper tank-slosh oscillation)
+            buckets_30m: dict[int, list[float]] = {}
+            for ts_ms, val in pts:
+                bkey = ts_ms // (30 * 60 * 1000)
+                buckets_30m.setdefault(bkey, []).append(val)
+            smooth_pts = []
+            for bkey in sorted(buckets_30m):
+                vals = sorted(buckets_30m[bkey])
+                med = vals[len(vals) // 2]
+                smooth_pts.append((bkey * 30 * 60 * 1000 + 15 * 60 * 1000, med))
+
+            for i in range(1, len(smooth_pts)):
+                t0, v0 = smooth_pts[i - 1]
+                t1, v1 = smooth_pts[i]
+                dt_hr = (t1 - t0) / 3600000.0
+                if dt_hr <= 0 or dt_hr > 4.0:
+                    continue
+                delta = v0 - v1  # positive = true fuel consumed (negative = refuel rise, ignored here)
+                # Cap physical burn at 45 L/hr per machine to reject calibration glitches/drains
+                if 0.2 < delta <= (45.0 * dt_hr):
+                    dt_ist = datetime.fromtimestamp(t1 / 1000.0, tz=ist)
+                    sid = hr_to_shift(dt_ist.hour)
+                    sh_idx = dt_to_shift_hr_idx(dt_ist, sid)
+                    if dt_ist >= op_day_start:
+                        hourly_burn[dt_to_op_slot(dt_ist)] += delta
+                        shift_hr_burn_today[sid][sh_idx] += delta
+                        shifts_today[sid]["consumed"] += delta
+                        shifts_today[sid]["activeAssets"].add(nm)
+                    elif dt_ist >= prev_day_start:
+                        shift_hr_burn_yest[sid][sh_idx] += delta
+                        shifts_yest[sid]["consumed"] += delta
+                        shifts_yest[sid]["activeAssets"].add(nm)
+
+            # Accumulate exact engine-on hours per hour & shift from ignitionData
+            for i in range(1, len(igns)):
+                t0, st0 = igns[i - 1]
+                t1, _ = igns[i]
+                dt_hr = (t1 - t0) / 3600000.0
+                if st0 == 1 and 0 < dt_hr <= 2.0:
+                    dt_ist = datetime.fromtimestamp(t1 / 1000.0, tz=ist)
+                    sid = hr_to_shift(dt_ist.hour)
+                    sh_idx = dt_to_shift_hr_idx(dt_ist, sid)
+                    if dt_ist >= op_day_start:
+                        hourly_hrs[dt_to_op_slot(dt_ist)] += dt_hr
+                        shift_hr_hrs_today[sid][sh_idx] += dt_hr
+                        shifts_today[sid]["engineHrs"] += dt_hr
+                        shifts_today[sid]["activeAssets"].add(nm)
+                    elif dt_ist >= prev_day_start:
+                        shift_hr_hrs_yest[sid][sh_idx] += dt_hr
+                        shifts_yest[sid]["engineHrs"] += dt_hr
+                        shifts_yest[sid]["activeAssets"].add(nm)
+
+        # Parse live fuel events into shifts (Refueling & Draining alerts)
+        recent_events = []
+        for ev in fuel_events:
+            st_str = ev.get("startTime") or ""
+            ev_type = str(ev.get("event") or "")
+            vol = float(ev.get("volume") or 0)
+            try:
+                # Omnicomm startTime is UTC or IST string 'YYYY-MM-DD HH:MM:SS'
+                dt_ev = datetime.strptime(st_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=ist)
+            except Exception:
+                continue
+            sid = hr_to_shift(dt_ev.hour)
+            is_drain = ev_type.lower().startswith("drain")
+            is_refuel = ev_type.lower().startswith("refuel")
+            target_bucket = shifts_today[sid] if dt_ev >= op_day_start else (shifts_yest[sid] if dt_ev >= prev_day_start else None)
+            if target_bucket is not None:
+                if is_refuel:
+                    target_bucket["refueled"] += vol
+                    target_bucket["refuelCount"] += 1
+                    if dt_ev >= op_day_start:
+                        hourly_refuel[dt_to_op_slot(dt_ev)] += vol
+                elif is_drain:
+                    target_bucket["alerts"] += 1
+                    target_bucket["drainsL"] += vol
+            recent_events.append({
+                "vehicle": ev.get("vehicle") or "",
+                "event": ev_type,
+                "volume": round(vol, 1),
+                "startTime": st_str,
+                "shift": sid,
+                "address": ev.get("address") or "",
+                "isDrain": is_drain,
+            })
+
+        recent_events.sort(key=lambda x: (0 if x["isDrain"] else 1, x["startTime"]), reverse=False)
+        drains_only = [e for e in recent_events if e["isDrain"]]
+        refuels_only = sorted([e for e in recent_events if not e["isDrain"]], key=lambda x: x["startTime"], reverse=True)
+        recent_feed = drains_only + refuels_only[:30]
+
+        # Build Refill Return ETA Queue ("When are they expected to come back for refill?")
+        sum3_map = {(s.get("assetName") or "").strip(): s for s in sum3_rows if s.get("assetName")}
+        refill_queue = []
+        low_fuel_alerts = 0
+        for nm, (curr_l, max_l, curr_ign) in latest_level_map.items():
+            s3 = sum3_map.get(nm, {})
+            meta = asset_meta.get(nm, {})
+            rate = float(s3.get("avgHourlyConsumption") or 0)
+            tot3 = float(s3.get("totalFuelConsumption") or 0)
+            # Filter out corrupted ignition-hour spikes (>65 L/hr); fallback to 3d daily/12h estimate
+            if rate <= 0 or rate > 65:
+                rate = round(tot3 / 36.0, 1) if tot3 > 50 else 0.0
+            if rate <= 0 or curr_l <= 0:
+                continue
+            hrs_left = curr_l / rate
+            pct_rem = round((curr_l / max(max_l, curr_l, 1.0)) * 100)
+            eta_dt = latest_dt_ist + timedelta(hours=hrs_left)
+            if hrs_left < 4.0:
+                low_fuel_alerts += 1
+                urgency = "CRITICAL"
+            elif hrs_left < 8.0:
+                urgency = "SOON"
+            else:
+                urgency = "OK"
+            refill_queue.append({
+                "name": nm,
+                "site": (meta.get("siteName") or "WCL").strip(),
+                "assetClass": (meta.get("assetClassName") or "Equipment").strip(),
+                "currentL": round(curr_l, 1),
+                "maxL": round(max(max_l, curr_l), 1),
+                "pctRem": pct_rem,
+                "burnRate": round(rate, 1),
+                "hrsLeft": round(hrs_left, 1),
+                "etaClock": eta_dt.strftime("%H:%M IST") if hrs_left < 24 else eta_dt.strftime("%d %b %H:%M"),
+                "runningNow": curr_ign == 1,
+                "urgency": urgency,
+            })
+
+        refill_queue.sort(key=lambda x: x["hrsLeft"])
+
+        # Add low-fuel alerts count to current shift alerts
+        shifts_today[current_shift_id]["alerts"] += low_fuel_alerts
+
+        # Format shift cards output
+        shift_cards = []
+        cum_l = 0.0
+        for sd in shift_defs:
+            sid = sd["id"]
+            st = shifts_today[sid]
+            cum_l += st["consumed"]
+            status = "LIVE" if sid == current_shift_id else ("DONE" if shift_order.index(sid) < cur_idx else "UPCOMING")
+            shift_cards.append({
+                "id": sid,
+                "name": sd["name"],
+                "short": sd["short"],
+                "status": status,
+                "isCurrent": sid == current_shift_id,
+                "isPrevious": (sid == prev_shift_id and not prev_shift_is_yesterday),
+                "consumedL": round(st["consumed"], 1),
+                "cumulativeL": round(cum_l, 1),
+                "refueledL": round(st["refueled"], 1),
+                "refuelCount": st["refuelCount"],
+                "engineHrs": round(st["engineHrs"], 1),
+                "alerts": st["alerts"],
+                "drainsL": round(st["drainsL"], 1),
+                "activeMachines": len(st["activeAssets"]),
+            })
+
+        cur_s = shifts_today[current_shift_id]
+        prv_s = shifts_yest[prev_shift_id] if prev_shift_is_yesterday else shifts_today[prev_shift_id]
+
+        # Build fair 8-hour Head-to-Head Shift Pace Race (Current Shift Hr 1..N vs Previous Shift Hr 1..8)
+        elapsed_shift_hrs = dt_to_shift_hr_idx(latest_dt_ist, current_shift_id) + 1  # 1..8
+        cur_hr_burns = shift_hr_burn_today[current_shift_id]
+        prv_hr_burns = shift_hr_burn_yest[prev_shift_id] if prev_shift_is_yesterday else shift_hr_burn_today[prev_shift_id]
+        cur_hr_eng = shift_hr_hrs_today[current_shift_id]
+        prv_hr_eng = shift_hr_hrs_yest[prev_shift_id] if prev_shift_is_yesterday else shift_hr_hrs_today[prev_shift_id]
+
+        shift_race = []
+        c_cum, p_cum = 0.0, 0.0
+        for i in range(8):
+            p_cum += prv_hr_burns[i]
+            if i < elapsed_shift_hrs:
+                c_cum += cur_hr_burns[i]
+            shift_race.append({
+                "label": f"Hr {i + 1}",
+                "curBurn": round(cur_hr_burns[i], 1) if i < elapsed_shift_hrs else None,
+                "prvBurn": round(prv_hr_burns[i], 1),
+                "curCum": round(c_cum, 1) if i < elapsed_shift_hrs else None,
+                "prvCum": round(p_cum, 1),
+            })
+
+        prv_same_hr_burn = round(sum(prv_hr_burns[:elapsed_shift_hrs]), 1)
+        cur_same_hr_burn = round(sum(cur_hr_burns[:elapsed_shift_hrs]), 1)
+        prv_same_hr_eng = round(sum(prv_hr_eng[:elapsed_shift_hrs]), 1)
+        cur_same_hr_eng = round(sum(cur_hr_eng[:elapsed_shift_hrs]), 1)
+
+        # Build 24h cumulative series in natural India operational-day order (06:00 -> 05:00 IST)
+        cum_series = []
+        running_cum = 0.0
+        for slot in range(24):
+            real_hr = (6 + slot) % 24
+            running_cum += hourly_burn[slot]
+            cum_series.append({
+                "hour": f"{real_hr:02d}:00",
+                "shift": hr_to_shift(real_hr),
+                "burnL": round(hourly_burn[slot], 1),
+                "refuelL": round(hourly_refuel[slot], 1),
+                "engineHrs": round(hourly_hrs[slot], 2),
+                "cumL": round(running_cum, 1) if slot <= cur_slot else None,
+            })
+
+        day_consumed = round(sum(s["consumedL"] for s in shift_cards), 1)
+        day_refueled = round(sum(s["refueledL"] for s in shift_cards), 1)
+        day_refuel_cnt = sum(s["refuelCount"] for s in shift_cards)
+        day_hrs = round(sum(s["engineHrs"] for s in shift_cards), 1)
+        day_alerts = sum(s["alerts"] for s in shift_cards)
+
+        payload = {
+            "generatedAtIst": now_ist.strftime("%d %b %Y · %H:%M:%S IST"),
+            "operationalDate": op_day_str,
+            "latestTelemetryIst": latest_dt_ist.strftime("%d %b %H:%M IST"),
+            "currentShiftId": current_shift_id,
+            "previousShiftId": prev_shift_id,
+            "previousShiftLabel": f"{prev_shift_id} ({'Yesterday' if prev_shift_is_yesterday else 'Today'})",
+            "liveFleet": {
+                "runningNow": int(status_counts.get("ACTIVE") or running_fuel_assets),
+                "runningFuelSensors": running_fuel_assets,
+                "reportingFuelSensors": reporting_fuel_assets,
+                "totalFuelFleet": len(assets),
+                "parked": int(status_counts.get("INACTIVE") or max(0, reporting_fuel_assets - running_fuel_assets)),
+                "notReporting": int(status_counts.get("NOT_REPORTING") or max(0, len(assets) - reporting_fuel_assets)),
+            },
+            "dayTotals": {
+                "consumedL": day_consumed,
+                "refueledL": day_refueled,
+                "refuelCount": day_refuel_cnt,
+                "engineHrs": day_hrs,
+                "alertsPushed": day_alerts,
+                "lowFuelUnder4h": low_fuel_alerts,
+            },
+            "shiftComparison": {
+                "elapsedHours": elapsed_shift_hrs,
+                "current": {
+                    "id": current_shift_id,
+                    "consumedL": round(cur_s["consumed"], 1),
+                    "sameHrConsumedL": cur_same_hr_burn,
+                    "refueledL": round(cur_s["refueled"], 1),
+                    "engineHrs": round(cur_s["engineHrs"], 1),
+                    "sameHrEngineHrs": cur_same_hr_eng,
+                    "alerts": cur_s["alerts"],
+                },
+                "previous": {
+                    "id": prev_shift_id,
+                    "consumedL": round(prv_s["consumed"], 1),
+                    "sameHrConsumedL": prv_same_hr_burn,
+                    "refueledL": round(prv_s["refueled"], 1),
+                    "engineHrs": round(prv_s["engineHrs"], 1),
+                    "sameHrEngineHrs": prv_same_hr_eng,
+                    "alerts": prv_s["alerts"],
+                },
+                "race8h": shift_race,
+            },
+            "shifts": shift_cards,
+            "hourlySeries": cum_series,
+            "refillQueue": refill_queue,
+            "recentEvents": recent_feed,
+            "fromCache": False,
+        }
+        _CACHE[cache_key] = (time.time(), payload)
+        return payload
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"TV monitor feed error: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Fleet Map, Custom Geofences & Tipper Shift Trip Analytics (100% Live Beta APIs)
+# ---------------------------------------------------------------------------
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+CUSTOM_GF_FILE = DASH_DIR / "custom_geofences.json"
+TRIP_REPO_FILE = DASH_DIR / "trip_pattern_repo.json"
+
+
+def _load_trip_repo() -> dict:
+    default_repo = {"patterns": [], "tripFeedback": []}
+    if not TRIP_REPO_FILE.exists():
+        return default_repo
+    try:
+        data = json.loads(TRIP_REPO_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("patterns", [])
+            data.setdefault("tripFeedback", [])
+            return data
+    except Exception:
+        pass
+    return default_repo
+
+
+def _save_trip_repo(repo: dict) -> None:
+    TRIP_REPO_FILE.write_text(json.dumps(repo, indent=2), encoding="utf-8")
+
+
+def _angle_diff_deg(a: float, b: float) -> float:
+    d = abs((a - b) % 360.0)
+    return 360.0 - d if d > 180.0 else d
+
+
+def _corridor_matches(c1_a: list[float], c1_b: list[float], c2_a: list[float], c2_b: list[float], tol_m: float = 220.0) -> bool:
+    """Check if two haul corridors (A<->B) match in either orientation within tol_m."""
+    if len(c1_a) < 2 or len(c1_b) < 2 or len(c2_a) < 2 or len(c2_b) < 2:
+        return False
+    same_dir = _haversine_m(c1_a[0], c1_a[1], c2_a[0], c2_a[1]) <= tol_m and _haversine_m(c1_b[0], c1_b[1], c2_b[0], c2_b[1]) <= tol_m
+    rev_dir = _haversine_m(c1_a[0], c1_a[1], c2_b[0], c2_b[1]) <= tol_m and _haversine_m(c1_b[0], c1_b[1], c2_a[0], c2_a[1]) <= tol_m
+    return same_dir or rev_dir
+
+
+def _repo_stats(repo: dict) -> dict:
+    pats = repo.get("patterns") or []
+    fbs = repo.get("tripFeedback") or []
+    confirmed_p = [p for p in pats if p.get("status") == "confirmed"]
+    rejected_p = [p for p in pats if p.get("status") == "rejected"]
+    ups = sum(1 for f in fbs if f.get("verdict") == "up")
+    downs = sum(1 for f in fbs if f.get("verdict") == "down")
+    tot_votes = ups + downs + len(confirmed_p) + len(rejected_p)
+    pos_votes = ups + len(confirmed_p)
+    acc = round((pos_votes / tot_votes) * 100.0, 1) if tot_votes else None
+    return {
+        "confirmedPatterns": len(confirmed_p),
+        "rejectedPatterns": len(rejected_p),
+        "thumbsUpTrips": ups,
+        "thumbsDownTrips": downs,
+        "totalFeedbackCount": tot_votes,
+        "accuracyPct": acc,
+    }
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def _point_in_polygon(lat: float, lon: float, coords: list[list[float]]) -> bool:
+    n = len(coords)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        yi, xi = coords[i][0], coords[i][1]
+        yj, xj = coords[j][0], coords[j][1]
+        if ((yi > lat) != (yj > lat)) and (lon < (xj - xi) * (lat - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _polygon_area_m2(coords: list[list[float]]) -> float:
+    if len(coords) < 3:
+        return 0.0
+    lat0 = sum(c[0] for c in coords) / len(coords)
+    lon0 = sum(c[1] for c in coords) / len(coords)
+    cos_lat = math.cos(math.radians(lat0))
+    pts = [((c[1] - lon0) * 111320.0 * cos_lat, (c[0] - lat0) * 110540.0) for c in coords]
+    area = 0.0
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x1 * y2 - x2 * y1
+    return abs(area) * 0.5
+
+
+def _point_in_geofence(lat: float, lon: float, gf: dict) -> bool:
+    shape = gf.get("shape")
+    if shape == "circle":
+        c = gf.get("center") or []
+        rad = float(gf.get("radiusM") or 0)
+        if len(c) == 2 and rad > 0:
+            return _haversine_m(lat, lon, c[0], c[1]) <= rad
+        return False
+    coords = gf.get("coordinates") or []
+    return _point_in_polygon(lat, lon, coords)
+
+
+def _icon_category(asset_class: str, name: str) -> str:
+    s = f"{asset_class} {name}".lower()
+    if any(k in s for k in ("tipper", "dumper", "dumer", "dump truck", "haul")):
+        return "tipper"
+    if any(k in s for k in ("excavator", "excavoter", "shovel", "backhoe", "pc-")):
+        return "excavator"
+    if any(k in s for k in ("drill", "dril")):
+        return "drill"
+    if any(k in s for k in ("dozer", "bulldozer", "bd-")):
+        return "dozer"
+    if "grader" in s:
+        return "grader"
+    if any(k in s for k in ("tanker", "sprinkler", "bowser", "water")):
+        return "tanker"
+    if any(k in s for k in ("crane", "crain", "hydra", "eot")):
+        return "crane"
+    if any(k in s for k in ("loader", "tyre handler", "payloader", "forklift")):
+        return "loader"
+    return "other"
+
+
+def _is_tipper_asset(asset_class: str, name: str) -> bool:
+    s = f"{asset_class} {name}".lower()
+    return any(k in s for k in ("tipper", "dumper", "dumer", "dump truck"))
+
+
+def _load_custom_geofences() -> list[dict]:
+    if not CUSTOM_GF_FILE.exists():
+        return []
+    try:
+        data = json.loads(CUSTOM_GF_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_custom_geofences(items: list[dict]) -> None:
+    CUSTOM_GF_FILE.write_text(json.dumps(items, indent=2), encoding="utf-8")
+
+
+def _normalize_beta_geofence(g: dict) -> dict:
+    raw_coords = g.get("geofenceCoordinates") or []
+    coords = [
+        [float(c["latitude"]), float(c["longitude"])]
+        for c in raw_coords
+        if isinstance(c, dict) and c.get("latitude") is not None and c.get("longitude") is not None
+    ]
+    rad = g.get("radius")
+    is_circle = (rad is not None and float(rad or 0) > 0) or len(coords) == 1
+    gtype = (g.get("type") or "MINING").strip().upper()
+    name = (g.get("name") or f"Zone {g.get('id')}").strip()
+    role = "DUMP_ZONE" if ("DUMP" in gtype or "DUMP" in name.upper() or "STOCK" in name.upper() or "DEST" in name.upper()) else "LOAD_ZONE"
+    color = "#F59E0B" if role == "DUMP_ZONE" else "#5B5CF6"
+    if is_circle and coords:
+        r_m = round(float(rad or 150.0), 1)
+        area_ha = round((math.pi * r_m * r_m) / 10000.0, 2)
+        return {
+            "id": f"beta_{g.get('id')}",
+            "betaId": g.get("id"),
+            "name": name,
+            "siteId": g.get("siteId"),
+            "type": gtype,
+            "zoneRole": role,
+            "shape": "circle",
+            "center": coords[0],
+            "radiusM": r_m,
+            "coordinates": coords,
+            "areaHa": area_ha,
+            "color": color,
+            "source": "beta",
+        }
+    center = [
+        round(sum(c[0] for c in coords) / len(coords), 6),
+        round(sum(c[1] for c in coords) / len(coords), 6),
+    ] if coords else []
+    area_ha = round(_polygon_area_m2(coords) / 10000.0, 2) if len(coords) >= 3 else 0.0
+    return {
+        "id": f"beta_{g.get('id')}",
+        "betaId": g.get("id"),
+        "name": name,
+        "siteId": g.get("siteId"),
+        "type": gtype,
+        "zoneRole": role,
+        "shape": "polygon",
+        "center": center,
+        "radiusM": None,
+        "coordinates": coords,
+        "areaHa": area_ha,
+        "color": color,
+        "source": "beta",
+    }
+
+
+def _parse_iso_utc(ts_str: str) -> datetime | None:
+    if not ts_str:
+        return None
+    s = str(ts_str).strip()
+    try:
+        if "T" in s:
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def _resolve_shift_window_ist(date_str: str | None, shift_id: str) -> tuple[datetime, datetime, str, str]:
+    """Return (start_ist, end_ist, resolved_shift_id, label) for India mining shifts."""
+    now_ist = datetime.now(IST_TZ)
+    cur_hr = now_ist.hour
+    if 6 <= cur_hr < 14:
+        cur_sid = "S1"
+        op_date = now_ist.date()
+    elif 14 <= cur_hr < 22:
+        cur_sid = "S2"
+        op_date = now_ist.date()
+    else:
+        cur_sid = "S3"
+        op_date = now_ist.date() if cur_hr >= 22 else (now_ist.date() - timedelta(days=1))
+
+    base_date = op_date
+    if date_str:
+        try:
+            base_date = datetime.strptime(date_str[:10], "%Y-%m-%d").date()
+        except Exception:
+            pass
+
+    sid = (shift_id or "PREVIOUS").upper()
+    if sid == "CURRENT":
+        sid = cur_sid
+        base_date = op_date
+    elif sid == "PREVIOUS":
+        if cur_sid == "S1":
+            sid = "S3"
+            base_date = op_date - timedelta(days=1)
+        elif cur_sid == "S2":
+            sid = "S1"
+            base_date = op_date
+        else:
+            sid = "S2"
+            base_date = op_date
+
+    if sid == "S1":
+        st = datetime(base_date.year, base_date.month, base_date.day, 6, 0, 0, tzinfo=IST_TZ)
+        en = datetime(base_date.year, base_date.month, base_date.day, 14, 0, 0, tzinfo=IST_TZ)
+        lbl = f"Shift 1 · 06:00–14:00 IST ({base_date.isoformat()})"
+    elif sid == "S2":
+        st = datetime(base_date.year, base_date.month, base_date.day, 14, 0, 0, tzinfo=IST_TZ)
+        en = datetime(base_date.year, base_date.month, base_date.day, 22, 0, 0, tzinfo=IST_TZ)
+        lbl = f"Shift 2 · 14:00–22:00 IST ({base_date.isoformat()})"
+    elif sid == "S3":
+        st = datetime(base_date.year, base_date.month, base_date.day, 22, 0, 0, tzinfo=IST_TZ)
+        en = st + timedelta(hours=8)
+        lbl = f"Shift 3 · 22:00–06:00 IST ({base_date.isoformat()})"
+    else:
+        st = datetime(base_date.year, base_date.month, base_date.day, 6, 0, 0, tzinfo=IST_TZ)
+        en = st + timedelta(hours=24)
+        sid = "ALL_DAY"
+        lbl = f"Full Operational Day · 06:00–06:00 IST ({base_date.isoformat()})"
+
+    return st, en, sid, lbl
+
+
+async def _get_all_assets_and_sites(authorization: str | None = None) -> tuple[list[dict], list[dict]]:
+    scope = _auth_scope(authorization)
+    ck = f"map_assets_sites:{scope}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached["assets"], cached["sites"]
+    assets_res, sites_res = await asyncio.gather(
+        client.request("GET", "/asset", incoming_auth=authorization),
+        client.request("GET", "/site/", incoming_auth=authorization),
+        return_exceptions=True,
+    )
+    assets = assets_res if isinstance(assets_res, list) else []
+    sites = sites_res if isinstance(sites_res, list) else []
+    _cache_set(ck, {"assets": assets, "sites": sites})
+    return assets, sites
+
+
+async def _get_beta_geofences(site_ids_csv: str, authorization: str | None = None) -> list[dict]:
+    scope = _auth_scope(authorization)
+    ck = f"beta_gf:{scope}:{site_ids_csv}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached["items"]
+    if not site_ids_csv:
+        return []
+    res = await client.request("GET", "/map/geofence", params={"siteIds": site_ids_csv}, incoming_auth=authorization)
+    items = [_normalize_beta_geofence(g) for g in res if isinstance(g, dict)] if isinstance(res, list) else []
+    _cache_set(ck, {"items": items})
+    return items
+
+
+@app.get("/api/cortex/map-fleet")
+async def get_map_fleet(authorization: str | None = Header(default=None)):
+    """Live Fleet Map payload: 3-level tree, live GPS, geofences & recent refuels."""
+    scope = _auth_scope(authorization)
+    cache_key = f"map_fleet_live:{scope}"
+    item = _CACHE.get(cache_key)
+    if item and (time.time() - item[0]) < 30:
+        return {**item[1], "fromCache": True}
+
+    try:
+        assets, sites = await _get_all_assets_and_sites(authorization)
+        site_ids = [str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id")]
+        site_ids_csv = ",".join(site_ids)
+
+        now_ist = datetime.now(IST_TZ)
+        today_str = now_ist.strftime("%Y-%m-%d")
+        yest_str = (now_ist - timedelta(days=1)).strftime("%Y-%m-%d")
+
+        locs_res, beta_gfs_res, ev_res = await asyncio.gather(
+            client.request("GET", "/map/asset-locations", params={"siteIds": site_ids_csv}, incoming_auth=authorization) if site_ids_csv else asyncio.sleep(0, result={}),
+            _get_beta_geofences(site_ids_csv, authorization),
+            client.request("GET", "/omnicomm/fuel-events", params={"startDate": yest_str, "endDate": today_str}, incoming_auth=authorization),
+            return_exceptions=True,
+        )
+
+        locs = locs_res if isinstance(locs_res, dict) else {}
+        beta_gfs = beta_gfs_res if isinstance(beta_gfs_res, list) else []
+        fuel_events = ev_res if isinstance(ev_res, list) else []
+        custom_gfs = _load_custom_geofences()
+        all_gfs = beta_gfs + custom_gfs
+
+        # Map recent fuel events by vehicle name
+        ev_by_veh: dict[str, list[dict]] = {}
+        for ev in fuel_events:
+            v = (ev.get("vehicle") or "").strip().upper()
+            if v:
+                ev_by_veh.setdefault(v, []).append(ev)
+
+        fleet = []
+        moving_cnt = 0
+        gps_cnt = 0
+        tipper_gps_cnt = 0
+        now_utc = datetime.now(timezone.utc)
+
+        for a in assets:
+            aid = a.get("id")
+            if aid is None:
+                continue
+            nm = (a.get("name") or "").strip()
+            site_nm = (a.get("siteName") or "Unassigned").strip()
+            cls_nm = (a.get("assetClassName") or "Other").strip()
+            loc = locs.get(str(aid)) or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            has_gps = (
+                lat is not None
+                and lon is not None
+                and abs(float(lat)) > 0.1
+                and abs(float(lon)) > 0.1
+            )
+            spd = round(float(loc.get("latestSpeed") or 0.0), 1)
+            vstat = (loc.get("vehicleStatus") or a.get("status") or "OFFLINE").strip().upper()
+            ts_str = loc.get("timestamp") or a.get("lastDataReceivedTimestamp") or ""
+            dt_utc = _parse_iso_utc(ts_str)
+            age_min = round((now_utc - dt_utc).total_seconds() / 60.0, 1) if dt_utc else 99999.0
+            reported_today = bool(dt_utc and dt_utc.astimezone(IST_TZ).date() >= (now_ist.date() - timedelta(days=1)))
+            is_moving = has_gps and ((vstat == "ACTIVE" and age_min <= 45) or (spd >= 2.0 and age_min <= 45))
+            is_tipper = _is_tipper_asset(cls_nm, nm)
+            if has_gps:
+                gps_cnt += 1
+                if is_tipper:
+                    tipper_gps_cnt += 1
+            if is_moving:
+                moving_cnt += 1
+
+            # Check which geofence the asset is currently inside
+            inside_gf = None
+            if has_gps:
+                for g in all_gfs:
+                    if _point_in_geofence(float(lat), float(lon), g):
+                        inside_gf = g["name"]
+                        break
+
+            vevs = ev_by_veh.get(nm.upper(), [])
+            refuel_cnt = sum(1 for e in vevs if str(e.get("event") or "").lower().startswith("refuel"))
+            refuel_vol = round(sum(float(e.get("volume") or 0) for e in vevs if str(e.get("event") or "").lower().startswith("refuel")), 1)
+
+            fleet.append({
+                "id": aid,
+                "name": nm,
+                "siteId": a.get("siteId"),
+                "site": site_nm,
+                "assetClass": cls_nm,
+                "iconCategory": _icon_category(cls_nm, nm),
+                "isTipper": is_tipper,
+                "isFuelSensorInstalled": bool(a.get("isFuelSensorInstalled")),
+                "capacity": float(a.get("assetCapacity") or 0),
+                "hasGps": has_gps,
+                "lat": round(float(lat), 6) if has_gps else None,
+                "lon": round(float(lon), 6) if has_gps else None,
+                "speed": spd,
+                "status": vstat,
+                "isMoving": is_moving,
+                "reportedToday": reported_today,
+                "ageMin": age_min if age_min < 99990 else None,
+                "lastTsIst": dt_utc.astimezone(IST_TZ).strftime("%d %b %H:%M IST") if dt_utc else "No GPS",
+                "fuelL": round(float(loc.get("currentFuelVolume") or 0.0), 1),
+                "insideGeofence": inside_gf,
+                "recentRefuels": refuel_cnt,
+                "recentRefuelL": refuel_vol,
+            })
+
+        # Fleet-level recent refuel pins (using live coordinates of each refueled asset as overview;
+        # per-asset trip inspector snaps refuels to exact playback timestamp coordinates!)
+        fleet_by_name = {f["name"].upper(): f for f in fleet}
+        refuel_overview = []
+        for ev in fuel_events:
+            v = (ev.get("vehicle") or "").strip().upper()
+            fa = fleet_by_name.get(v)
+            if fa and fa["hasGps"]:
+                ev_type = str(ev.get("event") or "")
+                refuel_overview.append({
+                    "assetId": fa["id"],
+                    "vehicle": fa["name"],
+                    "site": fa["site"],
+                    "assetClass": fa["assetClass"],
+                    "event": ev_type,
+                    "isDrain": ev_type.lower().startswith("drain"),
+                    "volumeL": round(float(ev.get("volume") or 0), 1),
+                    "startTime": ev.get("startTime") or "",
+                    "address": ev.get("address") or "",
+                    "lat": fa["lat"],
+                    "lon": fa["lon"],
+                })
+
+        # Default current/previous shift metadata for UI controls
+        _, _, cur_sid, cur_lbl = _resolve_shift_window_ist(None, "CURRENT")
+        _, _, prev_sid, prev_lbl = _resolve_shift_window_ist(None, "PREVIOUS")
+
+        payload = {
+            "generatedAtIst": now_ist.strftime("%d %b %Y · %H:%M:%S IST"),
+            "todayDate": today_str,
+            "currentShift": {"id": cur_sid, "label": cur_lbl},
+            "previousShift": {"id": prev_sid, "label": prev_lbl},
+            "summary": {
+                "totalAssets": len(fleet),
+                "withGps": gps_cnt,
+                "movingNow": moving_cnt,
+                "tippersWithGps": tipper_gps_cnt,
+                "geofenceCount": len(all_gfs),
+                "refuelEvents48h": len(refuel_overview),
+            },
+            "sites": [
+                {"id": s.get("id"), "name": (s.get("name") or "").strip(), "location": s.get("location") or ""}
+                for s in sites
+                if isinstance(s, dict)
+            ],
+            "assets": fleet,
+            "geofences": all_gfs,
+            "refuelOverview": refuel_overview,
+            "fromCache": False,
+        }
+        _CACHE[cache_key] = (time.time(), payload)
+        return payload
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Map fleet feed error: {exc}") from exc
+
+
+@app.get("/api/cortex/map-geofences")
+async def list_map_geofences(authorization: str | None = Header(default=None)):
+    _, sites = await _get_all_assets_and_sites(authorization)
+    sids = ",".join(str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id"))
+    beta_gfs = await _get_beta_geofences(sids, authorization)
+    return {"geofences": beta_gfs + _load_custom_geofences()}
+
+
+@app.post("/api/cortex/map-geofences")
+async def create_custom_geofence(body: dict = Body(...)):
+    """Save a user-drawn custom geofence (circle or polygon) for WCL map & Tipper Trip Configurator."""
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Geofence name is required")
+    shape = (body.get("shape") or "circle").lower()
+    zone_role = (body.get("zoneRole") or "LOAD_ZONE").upper()
+    color_map = {
+        "LOAD_ZONE": "#5B5CF6",
+        "DUMP_ZONE": "#F59E0B",
+        "REFUEL_BAY": "#10B981",
+        "WEIGHBRIDGE": "#06B6D4",
+        "PIT_BOUNDARY": "#EF4444",
+    }
+    color = body.get("color") or color_map.get(zone_role, "#5B5CF6")
+    gid = f"custom_{uuid.uuid4().hex[:8]}"
+
+    if shape == "circle":
+        center = body.get("center") or []
+        rad = float(body.get("radiusM") or 120.0)
+        if len(center) != 2:
+            raise HTTPException(status_code=400, detail="Circle geofence requires center [lat, lon]")
+        gf = {
+            "id": gid,
+            "name": name,
+            "siteId": body.get("siteId"),
+            "type": zone_role.replace("_", " "),
+            "zoneRole": zone_role,
+            "shape": "circle",
+            "center": [round(float(center[0]), 6), round(float(center[1]), 6)],
+            "radiusM": round(rad, 1),
+            "coordinates": [[round(float(center[0]), 6), round(float(center[1]), 6)]],
+            "areaHa": round((math.pi * rad * rad) / 10000.0, 2),
+            "color": color,
+            "source": "custom",
+            "createdAtIst": datetime.now(IST_TZ).strftime("%d %b %H:%M IST"),
+        }
+    else:
+        coords = body.get("coordinates") or []
+        if len(coords) < 3:
+            raise HTTPException(status_code=400, detail="Polygon geofence requires at least 3 coordinates")
+        clean = [[round(float(c[0]), 6), round(float(c[1]), 6)] for c in coords]
+        center = [
+            round(sum(c[0] for c in clean) / len(clean), 6),
+            round(sum(c[1] for c in clean) / len(clean), 6),
+        ]
+        gf = {
+            "id": gid,
+            "name": name,
+            "siteId": body.get("siteId"),
+            "type": zone_role.replace("_", " "),
+            "zoneRole": zone_role,
+            "shape": "polygon",
+            "center": center,
+            "radiusM": None,
+            "coordinates": clean,
+            "areaHa": round(_polygon_area_m2(clean) / 10000.0, 2),
+            "color": color,
+            "source": "custom",
+            "createdAtIst": datetime.now(IST_TZ).strftime("%d %b %H:%M IST"),
+        }
+
+    items = _load_custom_geofences()
+    items.append(gf)
+    _save_custom_geofences(items)
+    _CACHE.pop("map_fleet_live", None)
+    return {"geofence": gf}
+
+
+@app.delete("/api/cortex/map-geofences/{gid}")
+async def delete_custom_geofence(gid: str):
+    items = _load_custom_geofences()
+    kept = [g for g in items if g.get("id") != gid]
+    if len(kept) == len(items):
+        raise HTTPException(status_code=404, detail="Custom geofence not found (Beta geofences are read-only)")
+    _save_custom_geofences(kept)
+    _CACHE.pop("map_fleet_live", None)
+    return {"deleted": gid}
+
+
+async def _get_raw_playback(asset_id: int, date_str: str, authorization: str | None = None) -> list[dict]:
+    scope = _auth_scope(authorization)
+    ck = f"playback:{scope}:{asset_id}:{date_str}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached["pts"]
+    res = await client.request(
+        "GET",
+        "/map/playback-route",
+        params={"assetId": asset_id, "playbackDate": date_str},
+        incoming_auth=authorization,
+    )
+    pts = res if isinstance(res, list) else []
+    _CACHE[ck] = (time.time(), {"pts": pts})
+    return pts
+
+
+def _speed_band(kph: float, slow_kph: float) -> str:
+    if kph < slow_kph:
+        return "slow"
+    if kph < 18.0:
+        return "moderate"
+    if kph < 35.0:
+        return "optimal"
+    return "fast"
+
+
+@app.post("/api/cortex/map-trips")
+async def analyze_map_trips(body: dict = Body(...), authorization: str | None = Header(default=None)):
+    """Shift GPS track, speed-colored route, stop hotspots, refuel pins, and Tipper Trip Configurator analytics."""
+    asset_id = int(body.get("assetId") or 0)
+    if not asset_id:
+        raise HTTPException(status_code=400, detail="assetId is required")
+
+    date_str = body.get("date")  # Optional YYYY-MM-DD
+    shift_req = body.get("shift") or "PREVIOUS"
+    load_zone_ids = set(body.get("loadZoneIds") or [])
+    dump_zone_ids = set(body.get("dumpZoneIds") or [])
+    min_stop_min = max(0.5, float(body.get("minStopMin") or 2.0))
+    slow_speed_kph = max(2.0, min(25.0, float(body.get("slowSpeedKph") or 8.0)))
+    min_trip_dist_m = max(80.0, float(body.get("minTripDistM") or 250.0))
+
+    st_ist, en_ist, resolved_sid, shift_label = _resolve_shift_window_ist(date_str, shift_req)
+    d1 = st_ist.date().isoformat()
+    d2 = en_ist.date().isoformat()
+    dates_to_fetch = [d1] if d1 == d2 else [d1, d2]
+
+    assets, sites = await _get_all_assets_and_sites(authorization)
+    asset_info = next((a for a in assets if a.get("id") == asset_id), {})
+    asset_name = (asset_info.get("name") or f"Asset {asset_id}").strip()
+    asset_class = (asset_info.get("assetClassName") or "Other").strip()
+    site_name = (asset_info.get("siteName") or "Site").strip()
+    is_tipper = _is_tipper_asset(asset_class, asset_name)
+
+    sids_csv = ",".join(str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id"))
+
+    # Fetch playback GPS, geofences, fuel events, and fuel chartData in parallel
+    pb_tasks = [_get_raw_playback(asset_id, d, authorization) for d in dates_to_fetch]
+    pb_results, beta_gfs, ev_res, chart_res = await asyncio.gather(
+        asyncio.gather(*pb_tasks, return_exceptions=True),
+        _get_beta_geofences(sids_csv, authorization),
+        client.request("GET", "/omnicomm/fuel-events", params={"startDate": d1, "endDate": d2}, incoming_auth=authorization),
+        client.request(
+            "POST",
+            "/omnicomm/chartData",
+            json_body={
+                "parameter": "Fuel Tank (in ltr)",
+                "status": "Normal",
+                "startDateTime": st_ist.strftime("%Y-%m-%d %H:%M:%S"),
+                "endDateTime": en_ist.strftime("%Y-%m-%d %H:%M:%S"),
+                "assetIds": [asset_id],
+            },
+            incoming_auth=authorization,
+        ),
+        return_exceptions=True,
+    )
+
+    all_gfs = (beta_gfs if isinstance(beta_gfs, list) else []) + _load_custom_geofences()
+    gf_by_id = {g["id"]: g for g in all_gfs}
+
+    raw_pts = []
+    if isinstance(pb_results, list):
+        for r in pb_results:
+            if isinstance(r, list):
+                raw_pts.extend(r)
+
+    # Filter & enrich GPS points inside [st_ist, en_ist]
+    st_epoch = st_ist.timestamp()
+    en_epoch = en_ist.timestamp()
+    seen_ts = set()
+    pts = []
+    for p in raw_pts:
+        lat = p.get("latitude")
+        lon = p.get("longitude")
+        if lat is None or lon is None or abs(float(lat)) < 0.1 or abs(float(lon)) < 0.1:
+            continue
+        dt_utc = _parse_iso_utc(p.get("timestamp") or "")
+        if not dt_utc:
+            continue
+        ep = dt_utc.timestamp()
+        if ep < st_epoch or ep > en_epoch or ep in seen_ts:
+            continue
+        seen_ts.add(ep)
+        pts.append({
+            "ep": ep,
+            "ist": dt_utc.astimezone(IST_TZ).strftime("%H:%M:%S"),
+            "isoIst": dt_utc.astimezone(IST_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "lat": float(lat),
+            "lon": float(lon),
+            "status": str(p.get("vehicleStatus") or ""),
+            "speed": 0.0,
+            "distM": 0.0,
+            "dtS": 0.0,
+            "bearing": 0.0,
+        })
+    pts.sort(key=lambda x: x["ep"])
+
+    # Compute Haversine speed, distance, and bearing
+    total_dist_m = 0.0
+    slow_dist_m = 0.0
+    mod_dist_m = 0.0
+    opt_dist_m = 0.0
+    fast_dist_m = 0.0
+    driving_s = 0.0
+    idle_stop_s = 0.0
+    max_kph = 0.0
+    mov_speeds = []
+
+    for i in range(1, len(pts)):
+        p0, p1 = pts[i - 1], pts[i]
+        dt_s = p1["ep"] - p0["ep"]
+        if dt_s <= 0 or dt_s > 600:
+            continue
+        d_m = _haversine_m(p0["lat"], p0["lon"], p1["lat"], p1["lon"])
+        kph = (d_m / dt_s) * 3.6
+        if kph > 75.0:
+            # GPS glitch spike
+            kph = 0.0
+            d_m = 0.0
+        if d_m < 3.5 and kph < 1.8:
+            kph = 0.0
+            d_m = 0.0
+        p1["distM"] = d_m
+        p1["dtS"] = dt_s
+        p1["speed"] = round(kph, 1)
+        if d_m >= 3.5:
+            p1["bearing"] = round(_bearing_deg(p0["lat"], p0["lon"], p1["lat"], p1["lon"]), 1)
+        else:
+            p1["bearing"] = p0["bearing"]
+
+        total_dist_m += d_m
+        if kph >= 2.0:
+            driving_s += dt_s
+            mov_speeds.append(kph)
+            if kph > max_kph:
+                max_kph = kph
+            band = _speed_band(kph, slow_speed_kph)
+            if band == "slow":
+                slow_dist_m += d_m
+            elif band == "moderate":
+                mod_dist_m += d_m
+            elif band == "optimal":
+                opt_dist_m += d_m
+            else:
+                fast_dist_m += d_m
+        else:
+            idle_stop_s += dt_s
+
+    # Build speed color-coded polyline segments (merge consecutive same-band moving points)
+    segments = []
+    cur_band = None
+    cur_coords: list[list[float]] = []
+    cur_speeds: list[float] = []
+    for i in range(1, len(pts)):
+        p0, p1 = pts[i - 1], pts[i]
+        if p1["dtS"] <= 0 or p1["dtS"] > 300 or p1["distM"] < 3.5:
+            if len(cur_coords) >= 2:
+                segments.append({
+                    "band": cur_band,
+                    "avgKph": round(sum(cur_speeds) / max(1, len(cur_speeds)), 1),
+                    "coords": cur_coords,
+                })
+            cur_band = None
+            cur_coords = []
+            cur_speeds = []
+            continue
+        b = _speed_band(p1["speed"], slow_speed_kph)
+        if b == cur_band and len(cur_coords) < 40:
+            cur_coords.append([round(p1["lat"], 6), round(p1["lon"], 6)])
+            cur_speeds.append(p1["speed"])
+        else:
+            if len(cur_coords) >= 2:
+                segments.append({
+                    "band": cur_band,
+                    "avgKph": round(sum(cur_speeds) / max(1, len(cur_speeds)), 1),
+                    "coords": cur_coords,
+                })
+            cur_band = b
+            cur_coords = [[round(p0["lat"], 6), round(p0["lon"], 6)], [round(p1["lat"], 6), round(p1["lon"], 6)]]
+            cur_speeds = [p1["speed"]]
+    if len(cur_coords) >= 2:
+        segments.append({
+            "band": cur_band,
+            "avgKph": round(sum(cur_speeds) / max(1, len(cur_speeds)), 1),
+            "coords": cur_coords,
+        })
+
+    # Detect stationary stop episodes (>= min_stop_min within 28m)
+    stops = []
+    i = 0
+    while i < len(pts):
+        anchor = pts[i]
+        j = i + 1
+        lats = [anchor["lat"]]
+        lons = [anchor["lon"]]
+        while j < len(pts):
+            if (pts[j]["ep"] - pts[j - 1]["ep"]) > 900:
+                break
+            d_anchor = _haversine_m(anchor["lat"], anchor["lon"], pts[j]["lat"], pts[j]["lon"])
+            if d_anchor <= 28.0 and pts[j]["speed"] < 3.0:
+                lats.append(pts[j]["lat"])
+                lons.append(pts[j]["lon"])
+                j += 1
+            else:
+                break
+        dur_min = (pts[j - 1]["ep"] - anchor["ep"]) / 60.0
+        if dur_min >= min_stop_min:
+            c_lat = sum(lats) / len(lats)
+            c_lon = sum(lons) / len(lons)
+            z_match = next((g for g in all_gfs if _point_in_geofence(c_lat, c_lon, g)), None)
+            z_name = z_match["name"] if z_match else None
+            z_role = z_match.get("zoneRole") if z_match else None
+            stop_type = (
+                "Load Queue" if z_role == "LOAD_ZONE" else
+                "Dump Queue" if z_role == "DUMP_ZONE" else
+                "Refuel Bay" if z_role == "REFUEL_BAY" else
+                "Unplanned Delay" if dur_min >= 12 else "Operational Stop"
+            )
+            stops.append({
+                "startIdx": i,
+                "endIdx": j - 1,
+                "startEp": anchor["ep"],
+                "endEp": pts[j - 1]["ep"],
+                "startIst": anchor["ist"],
+                "endIst": pts[j - 1]["ist"],
+                "durationMin": round(dur_min, 1),
+                "lat": round(c_lat, 6),
+                "lon": round(c_lon, 6),
+                "zoneId": z_match["id"] if z_match else None,
+                "zoneName": z_name or "Outside Geofence",
+                "stopType": stop_type,
+            })
+        i = j
+
+    # Cluster stops within 65m into Typical Stop Hotspots ("Where does it repeatedly wait?")
+    stop_clusters = []
+    for stp in stops:
+        placed = False
+        for cl in stop_clusters:
+            if _haversine_m(stp["lat"], stp["lon"], cl["lat"], cl["lon"]) <= 65.0:
+                n = cl["visitCount"] + 1
+                cl["lat"] = round((cl["lat"] * cl["visitCount"] + stp["lat"]) / n, 6)
+                cl["lon"] = round((cl["lon"] * cl["visitCount"] + stp["lon"]) / n, 6)
+                cl["visitCount"] = n
+                cl["totalMin"] = round(cl["totalMin"] + stp["durationMin"], 1)
+                cl["avgMin"] = round(cl["totalMin"] / n, 1)
+                cl["maxMin"] = round(max(cl["maxMin"], stp["durationMin"]), 1)
+                placed = True
+                break
+        if not placed:
+            stop_clusters.append({
+                "id": f"cl_{len(stop_clusters) + 1}",
+                "lat": stp["lat"],
+                "lon": stp["lon"],
+                "visitCount": 1,
+                "totalMin": stp["durationMin"],
+                "avgMin": stp["durationMin"],
+                "maxMin": stp["durationMin"],
+                "zoneName": stp["zoneName"],
+                "stopType": stp["stopType"],
+            })
+    stop_clusters.sort(key=lambda x: x["totalMin"], reverse=True)
+
+    # Estimate fuel burned in shift from chartData + detect exact GPS-snapped Refuel Points
+    est_fuel_l = 0.0
+    refuel_points = []
+    if isinstance(chart_res, dict) and chart_res:
+        entry = chart_res if "canData" in chart_res else next(iter(chart_res.values()))
+        can_pts = sorted(
+            [(int(p[0]) / 1000.0, float(p[1])) for p in (entry.get("canData") or []) if len(p) >= 2],
+            key=lambda x: x[0],
+        )
+        # 20-min median smoothing for shift fuel burn
+        buckets: dict[int, list[float]] = {}
+        for ts_s, val in can_pts:
+            buckets.setdefault(int(ts_s // 1200), []).append(val)
+        sm = [(k * 1200 + 600, sorted(v)[len(v) // 2]) for k, v in sorted(buckets.items())]
+        for k in range(1, len(sm)):
+            dt_h = (sm[k][0] - sm[k - 1][0]) / 3600.0
+            diff = sm[k - 1][1] - sm[k][1]
+            if 0 < dt_h <= 3.0 and 0.2 < diff <= 45.0 * dt_h:
+                est_fuel_l += diff
+
+    # Match real /omnicomm/fuel-events for this asset to exact GPS point by timestamp
+    if isinstance(ev_res, list) and pts:
+        for ev in ev_res:
+            if (ev.get("vehicle") or "").strip().upper() != asset_name.upper():
+                continue
+            st_s = ev.get("startTime") or ""
+            try:
+                ev_dt = datetime.strptime(st_s[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST_TZ)
+            except Exception:
+                continue
+            ev_ep = ev_dt.timestamp()
+            if ev_ep < st_epoch - 600 or ev_ep > en_epoch + 600:
+                continue
+            nearest = min(pts, key=lambda p: abs(p["ep"] - ev_ep))
+            ev_type = str(ev.get("event") or "Refueling")
+            refuel_points.append({
+                "event": ev_type,
+                "isDrain": ev_type.lower().startswith("drain"),
+                "volumeL": round(float(ev.get("volume") or 0), 1),
+                "timeIst": ev_dt.strftime("%H:%M IST"),
+                "startTime": st_s,
+                "address": ev.get("address") or "",
+                "lat": round(nearest["lat"], 6),
+                "lon": round(nearest["lon"], 6),
+            })
+
+    # ------------------------------------------------------------------
+    # Self-Learning AI Trip Pattern Discovery + Feedback Repository Engine
+    # ------------------------------------------------------------------
+    trips = []
+    trip_mode = "non-tipper"
+    auto_zones = []
+    used_load_zones = []
+    used_dump_zones = []
+    ai_discovery: dict = {
+        "status": "no-pattern",
+        "source": "none",
+        "confidence": 0,
+        "patternId": None,
+        "headline": "No repeating haul cycle detected in this time window.",
+        "reasoning": "",
+        "corridorMeters": 0,
+        "loadHub": None,
+        "dumpHub": None,
+        "alternativeCorridors": [],
+        "repoStats": {},
+    }
+
+    repo = _load_trip_repo()
+    ai_discovery["repoStats"] = _repo_stats(repo)
+    rejected_pats = [p for p in repo["patterns"] if p.get("status") == "rejected"]
+    confirmed_pats = [p for p in repo["patterns"] if p.get("status") == "confirmed"]
+
+    def _extract_trips_from_zones(l_zones: list[dict], d_zones: list[dict]) -> list[dict]:
+        if not l_zones or not d_zones:
+            return []
+        z_state = []
+        z_name_arr = []
+        for p in pts:
+            matched_l = next((g for g in l_zones if _point_in_geofence(p["lat"], p["lon"], g)), None)
+            if matched_l:
+                z_state.append("L")
+                z_name_arr.append(matched_l["name"])
+                continue
+            matched_d = next((g for g in d_zones if _point_in_geofence(p["lat"], p["lon"], g)), None)
+            if matched_d:
+                z_state.append("D")
+                z_name_arr.append(matched_d["name"])
+                continue
+            z_state.append(None)
+            z_name_arr.append("")
+
+        visits = []
+        k = 0
+        while k < len(z_state):
+            if z_state[k] is None:
+                k += 1
+                continue
+            kind = z_state[k]
+            znm = z_name_arr[k]
+            k2 = k + 1
+            while k2 < len(z_state) and z_state[k2] == kind:
+                k2 += 1
+            if visits and visits[-1][0] == kind:
+                visits[-1] = (kind, visits[-1][1], visits[-1][2], k2 - 1)
+            else:
+                visits.append((kind, znm, k, k2 - 1))
+            k = k2
+
+        def _leg_metrics(i0: int, i1: int) -> tuple[float, float, float, float, float, list]:
+            dist_m, drv_s, wait_s, slow_m, mx = 0.0, 0.0, 0.0, 0.0, 0.0
+            path = []
+            step = max(1, (i1 - i0) // 60)
+            for idx in range(i0, i1 + 1):
+                if (idx - i0) % step == 0 or idx == i1:
+                    path.append([round(pts[idx]["lat"], 6), round(pts[idx]["lon"], 6)])
+                if idx > i0:
+                    p = pts[idx]
+                    dist_m += p["distM"]
+                    if p["speed"] >= 2.0:
+                        drv_s += p["dtS"]
+                        if p["speed"] < slow_speed_kph:
+                            slow_m += p["distM"]
+                        if p["speed"] > mx:
+                            mx = p["speed"]
+                    else:
+                        wait_s += p["dtS"]
+            return dist_m, drv_s, wait_s, slow_m, mx, path
+
+        out_trips = []
+        v_idx = 0
+        while v_idx < len(visits) - 1:
+            v0 = visits[v_idx]
+            v1 = visits[v_idx + 1]
+            if v0[0] == "L" and v1[0] == "D":
+                l_wait_min = (pts[v0[3]]["ep"] - pts[v0[2]]["ep"]) / 60.0
+                d_wait_min = (pts[v1[3]]["ep"] - pts[v1[2]]["ep"]) / 60.0
+                ob_m, ob_drv_s, ob_wait_s, ob_slow_m, ob_mx, ob_path = _leg_metrics(v0[3], v1[2])
+
+                has_ret = (v_idx + 2 < len(visits) and visits[v_idx + 2][0] == "L")
+                if has_ret:
+                    v2 = visits[v_idx + 2]
+                    rt_m, rt_drv_s, rt_wait_s, rt_slow_m, rt_mx, rt_path = _leg_metrics(v1[3], v2[2])
+                    end_ist = pts[v2[2]]["ist"]
+                    cycle_min = (pts[v2[2]]["ep"] - pts[v0[2]]["ep"]) / 60.0
+                    v_idx += 2
+                else:
+                    rt_m, rt_drv_s, rt_wait_s, rt_slow_m, rt_mx, rt_path = 0.0, 0.0, 0.0, 0.0, 0.0, []
+                    end_ist = pts[v1[3]]["ist"]
+                    cycle_min = (pts[v1[3]]["ep"] - pts[v0[2]]["ep"]) / 60.0
+                    v_idx += 1
+
+                if ob_m >= min_trip_dist_m:
+                    tot_m = ob_m + rt_m
+                    tot_drv_min = (ob_drv_s + rt_drv_s) / 60.0
+                    tot_wait_min = l_wait_min + d_wait_min + ((ob_wait_s + rt_wait_s) / 60.0)
+                    avg_kph = (tot_m / 1000.0) / (tot_drv_min / 60.0) if tot_drv_min > 0.2 else 0.0
+                    ob_kph = (ob_m / 1000.0) / (ob_drv_s / 3600.0) if ob_drv_s > 10 else 0.0
+                    rt_kph = (rt_m / 1000.0) / (rt_drv_s / 3600.0) if rt_drv_s > 10 else 0.0
+                    slow_pct = round(((ob_slow_m + rt_slow_m) / max(tot_m, 1.0)) * 100.0, 1)
+                    out_trips.append({
+                        "tripNo": len(out_trips) + 1,
+                        "startIst": pts[v0[2]]["ist"],
+                        "endIst": end_ist,
+                        "loadZone": v0[1],
+                        "dumpZone": v1[1],
+                        "loadWaitMin": round(l_wait_min, 1),
+                        "drivingToDumpMin": round(ob_drv_s / 60.0, 1),
+                        "dumpWaitMin": round(d_wait_min, 1),
+                        "returnDrivingMin": round(rt_drv_s / 60.0, 1),
+                        "totalDrivingMin": round(tot_drv_min, 1),
+                        "totalWaitMin": round(tot_wait_min, 1),
+                        "cycleMin": round(cycle_min, 1),
+                        "outboundKm": round(ob_m / 1000.0, 2),
+                        "returnKm": round(rt_m / 1000.0, 2),
+                        "totalKm": round(tot_m / 1000.0, 2),
+                        "outboundKph": round(ob_kph, 1),
+                        "returnKph": round(rt_kph, 1),
+                        "avgSpeedKph": round(avg_kph, 1),
+                        "maxSpeedKph": round(max(ob_mx, rt_mx), 1),
+                        "slowPct": slow_pct,
+                        "completeReturn": has_ret,
+                        "outboundPath": ob_path,
+                        "returnPath": rt_path,
+                    })
+            else:
+                v_idx += 1
+        return out_trips
+
+    def _ai_discover_terminal_corridors() -> list[dict]:
+        """Unsupervised spatiotemporal discovery of repeating Load<->Dump terminal hubs using dwell + heading reversal."""
+        if len(pts) < 10:
+            return []
+        # 1. Detect short & long dwell/turnaround episodes (>= 25s within 40m at speed < 4.8 km/h)
+        episodes = []
+        ei = 0
+        while ei < len(pts):
+            anc = pts[ei]
+            ej = ei + 1
+            lats, lons = [anc["lat"]], [anc["lon"]]
+            while ej < len(pts) and (pts[ej]["ep"] - pts[ej - 1]["ep"]) <= 900:
+                if _haversine_m(anc["lat"], anc["lon"], pts[ej]["lat"], pts[ej]["lon"]) <= 40.0 and pts[ej]["speed"] < 4.8:
+                    lats.append(pts[ej]["lat"])
+                    lons.append(pts[ej]["lon"])
+                    ej += 1
+                else:
+                    break
+            dur_s = pts[ej - 1]["ep"] - anc["ep"]
+            if dur_s >= 25.0:
+                # Check entry vs exit heading reversal (dead-end load face / dump edge turnaround!)
+                pre_brg = pts[max(0, ei - 2)]["bearing"]
+                post_brg = pts[min(len(pts) - 1, ej + 1)]["bearing"]
+                rev = _angle_diff_deg(pre_brg, post_brg) >= 110.0
+                episodes.append({
+                    "lat": sum(lats) / len(lats),
+                    "lon": sum(lons) / len(lons),
+                    "durMin": dur_s / 60.0,
+                    "reversed": rev,
+                    "i0": ei,
+                    "i1": ej - 1,
+                })
+            ei = ej
+
+        # 2. Cluster episodes within 125m into Terminal Hubs
+        hubs = []
+        for ep in episodes:
+            placed = False
+            for h in hubs:
+                if _haversine_m(ep["lat"], ep["lon"], h["lat"], h["lon"]) <= 125.0:
+                    n = h["visits"] + 1
+                    h["lat"] = (h["lat"] * h["visits"] + ep["lat"]) / n
+                    h["lon"] = (h["lon"] * h["visits"] + ep["lon"]) / n
+                    h["visits"] = n
+                    h["totMin"] += ep["durMin"]
+                    h["revCount"] += 1 if ep["reversed"] else 0
+                    placed = True
+                    break
+            if not placed:
+                hubs.append({
+                    "id": len(hubs),
+                    "lat": ep["lat"],
+                    "lon": ep["lon"],
+                    "visits": 1,
+                    "totMin": ep["durMin"],
+                    "revCount": 1 if ep["reversed"] else 0,
+                })
+
+        if len(hubs) < 2:
+            return []
+
+        # 3. Build stop-to-stop sequence across hubs (only dwell episodes count, NOT pass-throughs!)
+        ep_seq = []
+        for ep in episodes:
+            best_h, best_d = None, 1e9
+            for h in hubs:
+                d = _haversine_m(ep["lat"], ep["lon"], h["lat"], h["lon"])
+                if d <= 145.0 and d < best_d:
+                    best_d = d
+                    best_h = h["id"]
+            if best_h is not None and (not ep_seq or ep_seq[-1] != best_h):
+                ep_seq.append(best_h)
+
+        # 4. Score every terminal pair (A, B) separated by >= max(min_trip_dist_m, 260m)
+        min_sep = max(min_trip_dist_m, 260.0)
+        candidates = []
+        for a_i in range(len(hubs)):
+            for b_i in range(a_i + 1, len(hubs)):
+                ha, hb = hubs[a_i], hubs[b_i]
+                sep_m = _haversine_m(ha["lat"], ha["lon"], hb["lat"], hb["lon"])
+                if sep_m < min_sep:
+                    continue
+                # Skip corridors explicitly rejected by user feedback in AI Repo
+                if any(_corridor_matches([ha["lat"], ha["lon"]], [hb["lat"], hb["lon"]], rp.get("loadCenter", []), rp.get("dumpCenter", []), 200.0) for rp in rejected_pats):
+                    continue
+                # Count alternating visits between a_i and b_i in ep_seq
+                ab_seq = [x for x in ep_seq if x in (a_i, b_i)]
+                alt_seq = []
+                for x in ab_seq:
+                    if not alt_seq or alt_seq[-1] != x:
+                        alt_seq.append(x)
+                transitions = max(0, len(alt_seq) - 1)
+                if transitions < 1:
+                    continue
+                rev_rate = (ha["revCount"] + hb["revCount"]) / max(1, ha["visits"] + hb["visits"])
+                # Favor genuine multi-cycle haul corridors with meaningful separation & turnarounds
+                dist_factor = 1.0 + min(sep_m, 2200.0) / 700.0
+                score = transitions * dist_factor * (1.0 + 0.6 * rev_rate)
+                candidates.append({
+                    "ha": ha,
+                    "hb": hb,
+                    "sepM": round(sep_m),
+                    "transitions": transitions,
+                    "revRate": round(rev_rate, 2),
+                    "score": round(score, 2),
+                })
+        candidates.sort(key=lambda x: x["score"], reverse=True)
+        return candidates[:4]
+
+    if len(pts) >= 5:
+        manual_l = [gf_by_id[gid] for gid in load_zone_ids if gid in gf_by_id]
+        manual_d = [gf_by_id[gid] for gid in dump_zone_ids if gid in gf_by_id]
+
+        if manual_l and manual_d:
+            # Priority 1: Explicit user Configurator selection
+            trips = _extract_trips_from_zones(manual_l, manual_d)
+            trip_mode = "configurator"
+            used_load_zones = [g["name"] for g in manual_l]
+            used_dump_zones = [g["name"] for g in manual_d]
+            ai_discovery.update({
+                "status": "detected" if trips else "no-pattern",
+                "source": "configurator",
+                "confidence": 96 if trips else 0,
+                "headline": f"Configurator Mode · {len(trips)} haul trips matched across your selected Load & Dump zones.",
+                "reasoning": f"Using {len(manual_l)} Load zone(s) and {len(manual_d)} Dump zone(s).",
+            })
+        else:
+            # Priority 2: Check AI Learned Repository for a confirmed corridor matching this site/track!
+            best_repo_match = None
+            best_repo_trips = []
+            for rp in confirmed_pats:
+                z_l = {
+                    "id": f"repo_l_{rp['id']}",
+                    "name": rp["loadName"],
+                    "shape": "circle",
+                    "center": rp["loadCenter"],
+                    "radiusM": float(rp.get("loadRadiusM") or 150.0),
+                    "zoneRole": "LOAD_ZONE",
+                    "color": "#5B5CF6",
+                }
+                z_d = {
+                    "id": f"repo_d_{rp['id']}",
+                    "name": rp["dumpName"],
+                    "shape": "circle",
+                    "center": rp["dumpCenter"],
+                    "radiusM": float(rp.get("dumpRadiusM") or 150.0),
+                    "zoneRole": "DUMP_ZONE",
+                    "color": "#F59E0B",
+                }
+                cand_trips = _extract_trips_from_zones([z_l], [z_d])
+                if len(cand_trips) > len(best_repo_trips):
+                    best_repo_trips = cand_trips
+                    best_repo_match = (rp, z_l, z_d)
+
+            if best_repo_match and best_repo_trips:
+                rp, z_l, z_d = best_repo_match
+                trips = best_repo_trips
+                auto_zones = [z_l, z_d]
+                trip_mode = "ai-repo-verified"
+                used_load_zones = [z_l["name"]]
+                used_dump_zones = [z_d["name"]]
+                sep_m = round(_haversine_m(z_l["center"][0], z_l["center"][1], z_d["center"][0], z_d["center"][1]))
+                conf = min(99, 92 + min(7, int(rp.get("confirmedCount") or 1) * 2))
+                ai_discovery.update({
+                    "status": "verified",
+                    "source": "ai-repository",
+                    "confidence": conf,
+                    "patternId": rp["id"],
+                    "corridorMeters": sep_m,
+                    "loadHub": {"name": z_l["name"], "center": z_l["center"], "radiusM": z_l["radiusM"]},
+                    "dumpHub": {"name": z_d["name"], "center": z_d["center"], "radiusM": z_d["radiusM"]},
+                    "headline": f"AI Verified Route · {len(trips)} haul trips matched learned corridor ({z_l['name']} → {z_d['name']}).",
+                    "reasoning": f"Recognized from your AI Trip Repository (taught by {rp.get('createdBy') or 'operator'}, confirmed {rp.get('confirmedCount', 1)}× · {sep_m}m corridor).",
+                })
+            else:
+                # Priority 3: Pure Unsupervised AI Haul Pattern Discovery (+ Beta Geofence naming enrichment!)
+                ai_cands = _ai_discover_terminal_corridors()
+                ai_trips = []
+                ai_pair_meta = None
+
+                if ai_cands:
+                    top = ai_cands[0]
+                    ha, hb = top["ha"], top["hb"]
+
+                    # Check if either hub sits inside an existing WCL Beta geofence to inherit real mine names!
+                    gf_a = next((g for g in all_gfs if _point_in_geofence(ha["lat"], ha["lon"], g)), None)
+                    gf_b = next((g for g in all_gfs if _point_in_geofence(hb["lat"], hb["lon"], g)), None)
+
+                    # Mining Physics Load vs. Dump Classification:
+                    # 1. If Beta geofence explicitly says DUMP_ZONE vs LOAD_ZONE, respect it
+                    # 2. Otherwise compare average dwell time (shovel loading queue tends to be longer) + outbound vs return speed
+                    avg_dwell_a = ha["totMin"] / max(1, ha["visits"])
+                    avg_dwell_b = hb["totMin"] / max(1, hb["visits"])
+                    a_is_load = True
+                    why_parts = []
+                    if gf_a and gf_a.get("zoneRole") == "DUMP_ZONE" and (not gf_b or gf_b.get("zoneRole") != "DUMP_ZONE"):
+                        a_is_load = False
+                        why_parts.append(f"matched mine dump geofence '{gf_a['name']}'")
+                    elif gf_b and gf_b.get("zoneRole") == "DUMP_ZONE" and (not gf_a or gf_a.get("zoneRole") != "DUMP_ZONE"):
+                        a_is_load = True
+                        why_parts.append(f"matched mine dump geofence '{gf_b['name']}'")
+                    else:
+                        a_is_load = avg_dwell_a >= avg_dwell_b
+
+                    load_h, dump_h = (ha, hb) if a_is_load else (hb, ha)
+                    load_gf, dump_gf = (gf_a, gf_b) if a_is_load else (gf_b, gf_a)
+                    load_nm = load_gf["name"] if load_gf else f"AI Load Face ({site_name})"
+                    dump_nm = dump_gf["name"] if dump_gf else f"AI Dump Yard ({site_name})"
+
+                    z_l = {
+                        "id": "ai_load_hub",
+                        "name": load_nm,
+                        "shape": "circle",
+                        "center": [round(load_h["lat"], 6), round(load_h["lon"], 6)],
+                        "radiusM": 145.0,
+                        "zoneRole": "LOAD_ZONE",
+                        "color": "#5B5CF6",
+                    }
+                    z_d = {
+                        "id": "ai_dump_hub",
+                        "name": dump_nm,
+                        "shape": "circle",
+                        "center": [round(dump_h["lat"], 6), round(dump_h["lon"], 6)],
+                        "radiusM": 145.0,
+                        "zoneRole": "DUMP_ZONE",
+                        "color": "#F59E0B",
+                    }
+                    ai_trips = _extract_trips_from_zones([z_l], [z_d])
+
+                    # Refine physics explanation using actual loaded vs empty haul speeds
+                    ob_spds = [t["outboundKph"] for t in ai_trips if t["outboundKph"] > 1]
+                    rt_spds = [t["returnKph"] for t in ai_trips if t["returnKph"] > 1]
+                    if ob_spds and rt_spds:
+                        ob_avg = sum(ob_spds) / len(ob_spds)
+                        rt_avg = sum(rt_spds) / len(rt_spds)
+                        if ob_avg > rt_avg * 1.18 and not (load_gf or dump_gf):
+                            # Outbound was significantly faster than return -> swap so slower loaded leg is outbound!
+                            z_l, z_d = z_d, z_l
+                            z_l["id"], z_l["zoneRole"], z_l["color"] = "ai_load_hub", "LOAD_ZONE", "#5B5CF6"
+                            z_d["id"], z_d["zoneRole"], z_d["color"] = "ai_dump_hub", "DUMP_ZONE", "#F59E0B"
+                            z_l["name"] = f"AI Load Face ({site_name})"
+                            z_d["name"] = f"AI Dump Yard ({site_name})"
+                            ai_trips = _extract_trips_from_zones([z_l], [z_d])
+                            why_parts.append(f"slower loaded haul ({rt_avg:.1f} vs {ob_avg:.1f} km/h empty return)")
+                        else:
+                            why_parts.append(f"haul speed {ob_avg:.1f} km/h vs return {rt_avg:.1f} km/h")
+                    if not why_parts:
+                        why_parts.append(f"{top['transitions']} repeating corridor transitions · {int(top['revRate']*100)}% dead-end turnarounds")
+
+                    ai_pair_meta = (top, z_l, z_d, "; ".join(why_parts))
+
+                # Also check site Beta geofences to compare
+                site_id = asset_info.get("siteId")
+                site_l = [g for g in all_gfs if g.get("zoneRole") == "LOAD_ZONE" and (not site_id or g.get("siteId") == site_id or g.get("source") == "custom")]
+                site_d = [g for g in all_gfs if g.get("zoneRole") == "DUMP_ZONE" and (not site_id or g.get("siteId") == site_id or g.get("source") == "custom")]
+                gf_trips = _extract_trips_from_zones(site_l, site_d)
+
+                if ai_trips and (len(ai_trips) >= len(gf_trips) or not gf_trips):
+                    top, z_l, z_d, why_txt = ai_pair_meta
+                    trips = ai_trips
+                    auto_zones = [z_l, z_d]
+                    trip_mode = "ai-discovered"
+                    used_load_zones = [z_l["name"]]
+                    used_dump_zones = [z_d["name"]]
+                    ret_cnt = sum(1 for t in trips if t["completeReturn"])
+                    # Confidence based on cycle repeatability, returns, turnaround clarity
+                    conf = min(96, int(68 + min(18, len(trips) * 3.5) + (6 if ret_cnt >= 1 else 0) + int(top["revRate"] * 6)))
+                    ai_discovery.update({
+                        "status": "discovered",
+                        "source": "ai-unsupervised",
+                        "confidence": conf,
+                        "corridorMeters": top["sepM"],
+                        "loadHub": {"name": z_l["name"], "center": z_l["center"], "radiusM": z_l["radiusM"]},
+                        "dumpHub": {"name": z_d["name"], "center": z_d["center"], "radiusM": z_d["radiusM"]},
+                        "headline": f"AI Discovered {len(trips)} Haul Trip{'s' if len(trips) != 1 else ''} ({ret_cnt} full return{'s' if ret_cnt != 1 else ''}) · {top['sepM']/1000:.2f} km corridor",
+                        "reasoning": f"Auto-clustered repeating turnaround hubs ({why_txt}) — zero manual geofences needed.",
+                        "alternativeCorridors": [
+                            {"sepM": c["sepM"], "transitions": c["transitions"], "score": c["score"]}
+                            for c in ai_cands[1:3]
+                        ],
+                    })
+                elif gf_trips:
+                    trips = gf_trips
+                    trip_mode = "geofence"
+                    used_load_zones = [g["name"] for g in site_l]
+                    used_dump_zones = [g["name"] for g in site_d]
+                    l0 = next((g for g in site_l if g["name"] == gf_trips[0]["loadZone"]), site_l[0])
+                    d0 = next((g for g in site_d if g["name"] == gf_trips[0]["dumpZone"]), site_d[0])
+                    sep_m = round(_haversine_m(l0["center"][0], l0["center"][1], d0["center"][0], d0["center"][1])) if l0.get("center") and d0.get("center") else 0
+                    ai_discovery.update({
+                        "status": "discovered",
+                        "source": "beta-geofence",
+                        "confidence": min(95, 82 + len(gf_trips) * 2),
+                        "corridorMeters": sep_m,
+                        "loadHub": {"name": l0["name"], "center": l0.get("center"), "radiusM": l0.get("radiusM") or 160.0},
+                        "dumpHub": {"name": d0["name"], "center": d0.get("center"), "radiusM": d0.get("radiusM") or 160.0},
+                        "headline": f"AI Matched {len(gf_trips)} Haul Trip{'s' if len(gf_trips) != 1 else ''} via WCL Geofences ({l0['name']} → {d0['name']})",
+                        "reasoning": "Matched site mining/dump geofences; confirm to save into your AI Trip Repository.",
+                    })
+                else:
+                    trip_mode = "no-trips"
+                    ai_discovery["headline"] = "No repeating Load ↔ Dump haul pattern detected in this window."
+                    ai_discovery["reasoning"] = "Try switching to Full Day or another active tipper, or draw Load/Dump geofences."
+
+    # Enrich each trip with per-trip AI confidence, operational insight tag, and saved user feedback verdict!
+    if trips:
+        med_cycle = sorted(t["cycleMin"] for t in trips)[len(trips) // 2]
+        med_km = sorted(t["totalKm"] for t in trips)[len(trips) // 2]
+        fb_map = {
+            f["tripNo"]: f["verdict"]
+            for f in repo.get("tripFeedback", [])
+            if f.get("assetId") == asset_id and f.get("date") == d1 and f.get("shift") == resolved_sid
+        }
+        base_conf = ai_discovery.get("confidence") or 82
+        for t in trips:
+            # Per-trip confidence adjustment
+            km_dev = abs(t["totalKm"] - med_km) / max(med_km, 0.2)
+            t_conf = int(max(62, min(99, base_conf + (3 if t["completeReturn"] else -4) - (8 if km_dev > 0.65 else 0))))
+            t["aiConfidence"] = t_conf
+            # Smart operational anomaly/insight badge
+            if t["dumpWaitMin"] >= 15.0:
+                t["aiTag"] = f"Dump Queue {t['dumpWaitMin']}m"
+                t["aiTagTone"] = "warning"
+            elif t["loadWaitMin"] >= 15.0:
+                t["aiTag"] = f"Load Queue {t['loadWaitMin']}m"
+                t["aiTagTone"] = "warning"
+            elif t["slowPct"] >= 25.0:
+                t["aiTag"] = f"Slow Ramp {t['slowPct']}%"
+                t["aiTagTone"] = "negative"
+            elif med_cycle > 3 and t["cycleMin"] <= med_cycle * 0.82 and t["completeReturn"]:
+                t["aiTag"] = "Fast Cycle"
+                t["aiTagTone"] = "positive"
+            elif trip_mode == "ai-repo-verified":
+                t["aiTag"] = "Repo Verified"
+                t["aiTagTone"] = "indigo"
+            else:
+                t["aiTag"] = "Clean Cycle"
+                t["aiTagTone"] = "positive"
+            t["userVerdict"] = fb_map.get(t["tripNo"])  # "up" | "down" | None
+
+    # Build compact playback timeline (downsampled to <= 300 pts for smooth interactive scrubbing)
+    pb_step = max(1, len(pts) // 280)
+    playback_pts = [
+        [round(pts[idx]["lat"], 6), round(pts[idx]["lon"], 6), pts[idx]["speed"], pts[idx]["bearing"], pts[idx]["ist"]]
+        for idx in range(0, len(pts), pb_step)
+    ]
+    if pts and (len(pts) - 1) % pb_step != 0:
+        last_p = pts[-1]
+        playback_pts.append([round(last_p["lat"], 6), round(last_p["lon"], 6), last_p["speed"], last_p["bearing"], last_p["ist"]])
+
+    comp_ret = sum(1 for t in trips if t["completeReturn"])
+    avg_cycle = round(sum(t["cycleMin"] for t in trips) / len(trips), 1) if trips else 0.0
+    avg_l_wait = round(sum(t["loadWaitMin"] for t in trips) / len(trips), 1) if trips else 0.0
+    avg_d_wait = round(sum(t["dumpWaitMin"] for t in trips) / len(trips), 1) if trips else 0.0
+    ret_trips = [t for t in trips if t["completeReturn"]]
+    avg_ret = round(sum(t["returnDrivingMin"] for t in ret_trips) / len(ret_trips), 1) if ret_trips else 0.0
+
+    return {
+        "asset": {
+            "id": asset_id,
+            "name": asset_name,
+            "site": site_name,
+            "siteId": asset_info.get("siteId"),
+            "assetClass": asset_class,
+            "iconCategory": _icon_category(asset_class, asset_name),
+            "isTipper": is_tipper,
+        },
+        "shift": {
+            "id": resolved_sid,
+            "label": shift_label,
+            "startIst": st_ist.strftime("%d %b %H:%M IST"),
+            "endIst": en_ist.strftime("%d %b %H:%M IST"),
+            "date": d1,
+        },
+        "config": {
+            "minStopMin": min_stop_min,
+            "slowSpeedKph": slow_speed_kph,
+            "minTripDistM": min_trip_dist_m,
+            "tripMode": trip_mode,
+            "usedLoadZones": used_load_zones,
+            "usedDumpZones": used_dump_zones,
+        },
+        "summary": {
+            "rawPoints": len(pts),
+            "totalDistKm": round(total_dist_m / 1000.0, 2),
+            "slowDistKm": round(slow_dist_m / 1000.0, 2),
+            "slowDistPct": round((slow_dist_m / max(total_dist_m, 1.0)) * 100.0, 1),
+            "speedMixKm": {
+                "slow": round(slow_dist_m / 1000.0, 2),
+                "moderate": round(mod_dist_m / 1000.0, 2),
+                "optimal": round(opt_dist_m / 1000.0, 2),
+                "fast": round(fast_dist_m / 1000.0, 2),
+            },
+            "drivingMin": round(driving_s / 60.0, 1),
+            "waitStopMin": round(idle_stop_s / 60.0, 1),
+            "avgMovingKph": round(sum(mov_speeds) / len(mov_speeds), 1) if mov_speeds else 0.0,
+            "maxSpeedKph": round(max_kph, 1),
+            "estFuelL": round(est_fuel_l, 1),
+            "stopCount": len(stops),
+            "hotspotCount": len(stop_clusters),
+            "refuelCount": len(refuel_points),
+            "tripCount": len(trips),
+            "completedReturnTrips": comp_ret,
+            "avgCycleMin": avg_cycle,
+            "avgLoadWaitMin": avg_l_wait,
+            "avgDumpWaitMin": avg_d_wait,
+            "avgReturnMin": avg_ret,
+            "litersPerTrip": round(est_fuel_l / len(trips), 1) if trips and est_fuel_l > 0 else None,
+        },
+        "segments": segments,
+        "playback": playback_pts,
+        "stops": stops[:80],
+        "stopClusters": stop_clusters[:20],
+        "refuelPoints": refuel_points,
+        "autoZones": auto_zones,
+        "aiDiscovery": ai_discovery,
+        "trips": trips,
+    }
+
+
+@app.get("/api/cortex/ai-trips/repo")
+async def get_ai_trip_repo():
+    """Return the persistent AI Trip Pattern Repository & accuracy metrics."""
+    repo = _load_trip_repo()
+    return {
+        "patterns": list(reversed(repo.get("patterns") or [])),
+        "tripFeedback": list(reversed(repo.get("tripFeedback") or []))[:60],
+        "stats": _repo_stats(repo),
+    }
+
+
+@app.post("/api/cortex/ai-trips/feedback/pattern")
+async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | None = Header(default=None)):
+    """Teach the AI Trip Repository: confirm, swap Load<->Dump, or reject a discovered haul corridor."""
+    action = str(body.get("action") or "confirm").lower()  # confirm | swap | reject
+    load_center = body.get("loadCenter") or []
+    dump_center = body.get("dumpCenter") or []
+    if len(load_center) != 2 or len(dump_center) != 2:
+        raise HTTPException(status_code=400, detail="loadCenter and dumpCenter [lat, lon] are required")
+
+    load_name = (body.get("loadName") or "Verified Load Face").strip()
+    dump_name = (body.get("dumpName") or "Verified Dump Yard").strip()
+    load_r = float(body.get("loadRadiusM") or 150.0)
+    dump_r = float(body.get("dumpRadiusM") or 150.0)
+
+    if action == "swap":
+        load_center, dump_center = dump_center, load_center
+        load_r, dump_r = dump_r, load_r
+        if load_name.startswith("AI Load") or dump_name.startswith("AI Dump"):
+            load_name, dump_name = dump_name.replace("Dump", "Load"), load_name.replace("Load", "Dump")
+        status = "confirmed"
+    elif action == "reject":
+        status = "rejected"
+    else:
+        status = "confirmed"
+
+    user_name = _auth_scope(authorization)
+    now_ist_s = datetime.now(IST_TZ).strftime("%d %b %H:%M IST")
+    repo = _load_trip_repo()
+
+    # Update existing matching corridor if present, otherwise append new learned pattern!
+    existing = next(
+        (p for p in repo["patterns"] if _corridor_matches(p.get("loadCenter", []), p.get("dumpCenter", []), load_center, dump_center, 180.0)),
+        None,
+    )
+    if existing:
+        existing["loadName"] = load_name
+        existing["dumpName"] = dump_name
+        existing["loadCenter"] = [round(float(load_center[0]), 6), round(float(load_center[1]), 6)]
+        existing["dumpCenter"] = [round(float(dump_center[0]), 6), round(float(dump_center[1]), 6)]
+        existing["loadRadiusM"] = round(load_r, 1)
+        existing["dumpRadiusM"] = round(dump_r, 1)
+        existing["status"] = status
+        if status == "confirmed":
+            existing["confirmedCount"] = int(existing.get("confirmedCount") or 0) + 1
+        else:
+            existing["rejectedCount"] = int(existing.get("rejectedCount") or 0) + 1
+        existing["updatedAtIst"] = now_ist_s
+        saved = existing
+    else:
+        saved = {
+            "id": f"pat_{uuid.uuid4().hex[:8]}",
+            "siteId": body.get("siteId"),
+            "siteName": (body.get("siteName") or "WCL").strip(),
+            "assetName": (body.get("assetName") or "").strip(),
+            "loadName": load_name,
+            "dumpName": dump_name,
+            "loadCenter": [round(float(load_center[0]), 6), round(float(load_center[1]), 6)],
+            "loadRadiusM": round(load_r, 1),
+            "dumpCenter": [round(float(dump_center[0]), 6), round(float(dump_center[1]), 6)],
+            "dumpRadiusM": round(dump_r, 1),
+            "corridorMeters": round(_haversine_m(float(load_center[0]), float(load_center[1]), float(dump_center[0]), float(dump_center[1]))),
+            "sampleTrips": int(body.get("sampleTrips") or 0),
+            "sampleCycleMin": float(body.get("sampleCycleMin") or 0),
+            "status": status,
+            "confirmedCount": 1 if status == "confirmed" else 0,
+            "rejectedCount": 1 if status == "rejected" else 0,
+            "createdBy": user_name if user_name != "default" else "Operator",
+            "createdAtIst": now_ist_s,
+            "updatedAtIst": now_ist_s,
+        }
+        repo["patterns"].append(saved)
+
+    _save_trip_repo(repo)
+
+    # Optionally save Load & Dump hubs as persistent custom geofences too
+    if status == "confirmed" and body.get("alsoSaveGeofences"):
+        gfs = _load_custom_geofences()
+        for nm, ctr, rad, role, col in [
+            (load_name, saved["loadCenter"], load_r, "LOAD_ZONE", "#5B5CF6"),
+            (dump_name, saved["dumpCenter"], dump_r, "DUMP_ZONE", "#F59E0B"),
+        ]:
+            if not any(g.get("name") == nm for g in gfs):
+                gfs.append({
+                    "id": f"custom_{uuid.uuid4().hex[:8]}",
+                    "name": nm,
+                    "siteId": body.get("siteId"),
+                    "type": role.replace("_", " "),
+                    "zoneRole": role,
+                    "shape": "circle",
+                    "center": ctr,
+                    "radiusM": round(rad, 1),
+                    "coordinates": [ctr],
+                    "areaHa": round((math.pi * rad * rad) / 10000.0, 2),
+                    "color": col,
+                    "source": "custom",
+                    "createdAtIst": now_ist_s,
+                })
+        _save_custom_geofences(gfs)
+
+    return {"pattern": saved, "stats": _repo_stats(repo)}
+
+
+@app.post("/api/cortex/ai-trips/feedback/trip")
+async def save_ai_trip_verdict(body: dict = Body(...), authorization: str | None = Header(default=None)):
+    """Record thumbs-up / thumbs-down feedback on an individual AI-detected trip."""
+    asset_id = int(body.get("assetId") or 0)
+    trip_no = int(body.get("tripNo") or 0)
+    verdict = str(body.get("verdict") or "up").lower()
+    if not asset_id or not trip_no or verdict not in ("up", "down"):
+        raise HTTPException(status_code=400, detail="assetId, tripNo, and verdict ('up'|'down') required")
+
+    date_s = str(body.get("date") or "")
+    shift_s = str(body.get("shift") or "")
+    pattern_id = body.get("patternId")
+    now_ist_s = datetime.now(IST_TZ).strftime("%d %b %H:%M IST")
+    repo = _load_trip_repo()
+
+    # Upsert feedback for this (assetId, date, shift, tripNo)
+    prev = next(
+        (f for f in repo["tripFeedback"] if f.get("assetId") == asset_id and f.get("date") == date_s and f.get("shift") == shift_s and f.get("tripNo") == trip_no),
+        None,
+    )
+    if prev:
+        prev["verdict"] = verdict
+        prev["updatedAtIst"] = now_ist_s
+        entry = prev
+    else:
+        entry = {
+            "id": f"fb_{uuid.uuid4().hex[:8]}",
+            "assetId": asset_id,
+            "assetName": (body.get("assetName") or "").strip(),
+            "date": date_s,
+            "shift": shift_s,
+            "tripNo": trip_no,
+            "verdict": verdict,
+            "patternId": pattern_id,
+            "loadZone": body.get("loadZone") or "",
+            "dumpZone": body.get("dumpZone") or "",
+            "totalKm": body.get("totalKm") or 0,
+            "cycleMin": body.get("cycleMin") or 0,
+            "by": _auth_scope(authorization),
+            "updatedAtIst": now_ist_s,
+        }
+        repo["tripFeedback"].append(entry)
+
+    # Also reinforce linked repository pattern score
+    if pattern_id:
+        for p in repo["patterns"]:
+            if p.get("id") == pattern_id:
+                if verdict == "up":
+                    p["confirmedCount"] = int(p.get("confirmedCount") or 0) + 1
+                else:
+                    p["rejectedCount"] = int(p.get("rejectedCount") or 0) + 1
+                p["updatedAtIst"] = now_ist_s
+                break
+
+    _save_trip_repo(repo)
+    return {"feedback": entry, "stats": _repo_stats(repo)}
+
+
+@app.delete("/api/cortex/ai-trips/repo/{pattern_id}")
+async def delete_ai_repo_pattern(pattern_id: str):
+    repo = _load_trip_repo()
+    before = len(repo["patterns"])
+    repo["patterns"] = [p for p in repo["patterns"] if p.get("id") != pattern_id]
+    if len(repo["patterns"]) == before:
+        raise HTTPException(status_code=404, detail="Pattern not found")
+    _save_trip_repo(repo)
+    return {"deleted": pattern_id, "stats": _repo_stats(repo)}
+
+
+@app.get("/favicon.svg")
+@app.get("/favicon.ico")
+async def favicon():
+    return FileResponse(DASH_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/login")
+async def login_page():
+    return FileResponse(DASH_DIR / "login.html")
+
+
+@app.get("/tv")
+async def tv_monitor_page():
+    return FileResponse(DASH_DIR / "tv.html")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(DASH_DIR / "index.html")
+
+
+app.mount("/", StaticFiles(directory=str(DASH_DIR)), name="static")

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <!-- Cortex-F Indigo-to-Amber Fuel Energy Gradient (Sibling to Cortex-W Water Glow) -->
+    <linearGradient id="fuelGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="52%" stop-color="#5B5CF6" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+
+    <linearGradient id="dropGrad" x1="35%" y1="10%" x2="80%" y2="95%">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#E77A2D" />
+    </linearGradient>
+
+    <filter id="cortexGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.6" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Crisp Dark Cortex Hex Badge Background (High Contrast on Light & Dark Tabs) -->
+  <polygon
+    points="32,6 54.5,19 54.5,45 32,58 9.5,45 9.5,19"
+    fill="#111827"
+  />
+
+  <!-- Outer Ambient Hexagon Glow -->
+  <polygon
+    points="32,8 52.78,20 52.78,44 32,56 11.22,44 11.22,20"
+    stroke="url(#fuelGlow)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.42"
+    filter="url(#cortexGlow)"
+  />
+
+  <!-- Main Radiant Cortex-F Hexagon Frame -->
+  <polygon
+    points="32,8 52.78,20 52.78,44 32,56 11.22,44 11.22,20"
+    stroke="url(#fuelGlow)"
+    stroke-width="3"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Crisp Inner Rim Highlight -->
+  <polygon
+    points="32,8 52.78,20 52.78,44 32,56 11.22,44 11.22,20"
+    stroke="#EEF2FF"
+    stroke-width="0.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.7"
+  />
+
+  <!-- Stylized Fuel Droplet with Telemetry Pulse Cutout -->
+  <path
+    d="M32 17.5 C32 17.5 21.5 29.5 21.5 36.8 C21.5 42.7 26.2 47.2 32 47.2 C37.8 47.2 42.5 42.7 42.5 36.8 C42.5 29.5 32 17.5 32 17.5 Z"
+    fill="url(#dropGrad)"
+    filter="url(#cortexGlow)"
+  />
+  <!-- Telemetry Pulse Line Inside Fuel Drop -->
+  <path
+    d="M25.2 37.2 L28.8 37.2 L30.7 32.8 L33.4 40.6 L35.4 36.4 L38.8 36.4"
+    stroke="#111827"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

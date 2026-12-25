@@ -1,0 +1,33 @@
+name,site,class,imei,vendor,records,last_seen,has_voltage,system,mov_pts,A_at_mov,park_pts,A_at_park,rest_v,mov_v,rec_cutoff,where,cutoff_action,verdict
+BEML PC-16083,NLOC WCL,Hydrolic crane,862272086323237,teltonica,5000,2026-09-06,True,24V,10,100.0,4675,100.0,25.0-25.7V,28.2-28.3V,27.3,MySQL (`Mains Voltage` tag) / Teltonika,27.3 V,WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+BEML-DUMPER-60830,NLOC WCL,Tipper truck,862272082635873,teltonica,5000,2026-08-23,True,24V,0,,4999,97.2,24.6-25.3V,26.1-26.4V*,25.4,MySQL (`Mains Voltage` tag) / Teltonika,25.4 V,WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+DRILL REL-6021236,NLOC WCL,Drill machine,862272086034677,teltonica,2811,2026-09-06,True,24V,0,,2802,95.3,24.5-24.6V,,,MySQL (`Mains Voltage` tag) / Teltonika,26.2 V (24V) / 13.5 V (12V),WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+BEML DOZER-13553,GOC WCL,Dozer,1204006537,COGN,82,2026-11-28,False,,2,100.0,36,100.0,,,,Omnicomm Configurator,26.2 V,LOW_DATA
+ACE CRAIN-31244,NLOC WCL,Eot crane,1204006311,COGN,5000,2026-11-04,False,,0,,1,0.0,,,,Omnicomm Configurator,13.5 V / 26.2 V + 15-30s debounce,WRONG_CHATTERING
+BEML DOZER-13705,NLOC WCL,Dozer,1204006165,COGN,5000,2026-10-22,False,,10,0.0,4854,0.0,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+BEML- DUMPER-60749,NLOC WCL,Tipper truck,1204005397,COGN,5000,2026-07-23,False,,4,100.0,4228,1.0,,,,Omnicomm Configurator,26.2 V + 15-30s debounce,WRONG_CHATTERING
+BEML-DOZER-13673,NLOC WCL,Dozer,1204005689,COGN,5000,2026-08-03,False,,579,47.8,4131,9.1,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+BEML-DOZER-13706,NLOC WCL,Dozer,1204005675,COGN,5000,2026-09-25,False,,0,,2693,2.0,,,,Omnicomm Configurator,Already OK (Keep),CORRECT
+BEML-DOZER-13763,NLOC WCL,Dozer,1204005660,CANBUS,5000,2026-06-28,False,,0,,4999,0.0,,,,Omnicomm Configurator,Already OK (Keep),CORRECT
+BEML-DOZER-13931,NLOC WCL,Dozer,1204005658,COGN,5000,2026-08-12,False,,378,98.9,3130,79.8,,,,Omnicomm Configurator,26.2 V + 15-30s debounce,WRONG_CHATTERING
+BEML-DOZER-13996,NLOC WCL,Dozer,1204005684,COGN,5000,2026-10-03,False,,73,0.0,2381,0.0,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+BEML-DUMPER-60713,NLOC WCL,Tipper truck,1204005530,CANBUS,5000,2026-06-23,False,,0,,4998,0.0,,,,Omnicomm Configurator,Already OK (Keep),CORRECT
+BEML-DUMPER-60830,NLOC WCL,Tipper truck,1204005886,COGN,5000,2026-11-07,False,,467,84.4,1846,69.6,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+BEML-DUMPER-60972,NLOC WCL,Tipper truck,1204005891,COGN,5000,2026-08-23,False,,45,0.0,4950,0.1,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+CAT-DUMPER-1115,NLOC WCL,Tipper truck,1204005804,COGN,5000,2026-11-14,False,,2,50.0,2309,85.4,,,,Omnicomm Configurator,26.2 V + 15-30s debounce,WRONG_CHATTERING
+CAT-DUMPER-1116,NLOC WCL,Tipper truck,1204005808,COGN,5000,2026-11-02,False,,2211,64.6,2302,47.5,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+CAT-DUMPER-613,NLOC WCL,Tipper truck,1204005595,COGN,5000,2026-07-24,False,,613,100.0,3560,100.0,,,,Omnicomm Configurator,26.2 V,WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+CAT-DUMPER-615,NLOC WCL,Tipper truck,1204005617,COGN,5000,2026-10-13,False,,973,8.4,3516,3.3,,,,Omnicomm Configurator,Lower to 26.2 V,WRONG_CUTOFF_TOO_HIGH
+CAT-DUMPER-617,NLOC WCL,Tipper truck,1204005602,CANBUS,5000,2026-06-16,False,,1839,100.0,2276,99.8,,,,Omnicomm Configurator,26.2 V,WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+CAT-DUMPER-650,NLOC WCL,Tipper truck,1204005626,COGN,5000,2026-07-28,False,,107,100.0,4252,96.4,,,,Omnicomm Configurator,26.2 V,WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+MOTOR GRADER BEML 25106,NLOC WCL,Motor grader,1204006333,COGN,5000,2026-11-04,False,,0,,1,100.0,,,,Omnicomm Configurator,26.2 V + 15-30s debounce,WRONG_CHATTERING
+REL DRILL-6021810,NLOC WCL,Drill machine,1204006344,COGN,927,2026-09-21,False,,0,,0,,,,,Omnicomm Configurator,Already OK (Keep),CORRECT
+REL-DRILL-6022008,NLOC WCL,Drill machine,1204006317,COGN,813,2026-09-21,False,,0,,2,100.0,,,,Omnicomm Configurator,Already OK (Keep),CORRECT
+TIL CRANE-4088353,NLOC WCL,Crane,1204006364,COGN,5000,2026-11-04,False,,1,100.0,14,100.0,,,,Omnicomm Configurator,13.5 V / 26.2 V + 15-30s debounce,WRONG_CHATTERING
+WATER SPRINKLER 28180,NLOC WCL,Water tanker,1204006383,COGN,5000,2026-11-10,False,,440,100.0,1801,99.2,,,,Omnicomm Configurator,13.5 V (if 12V) / 26.2 V (if 24V),WRONG_CUTOFF_TOO_LOW_OR_NOT_SET
+ACE CRAIN MH34BV2559,NLOC WCL,Hydrolic crane,1204006200,,0,NEVER(365d),False,,0,,0,,,,,No data in 365d,No historical data — check device,NO_DATA_365D
+BEML-DUMPER-60443,NLOC WCL,Tipper truck,1204005437,,0,NEVER(365d),False,,0,,0,,,,,No data in 365d,No historical data — check device,NO_DATA_365D
+CAT DUMPER-1118,NLOC WCL,Tipper truck,1204005783,,0,NEVER(365d),False,,0,,0,,,,,No data in 365d,No historical data — check device,NO_DATA_365D
+HYDRAULIC EXCAVOTER-16128,NLOC WCL,Excavator general,1204006323,,0,NEVER(365d),False,,0,,0,,,,,No data in 365d,No historical data — check device,NO_DATA_365D
+TIL CRANE MH34AP5063,NLOC WCL,Hydrolic crane,86227208615532,,0,NEVER(365d),False,,0,,0,,,,,No data in 365d,No historical data — check device,NO_DATA_365D
+WATER SPRINKLER-464,NLOC WCL,Water tanker,1204006471,,0,NEVER(365d),False,,0,,0,,,,,No data in 365d,No historical data — check device,NO_DATA_365D
