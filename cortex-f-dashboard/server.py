@@ -29,6 +29,7 @@ from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
 from core.auth import AuthContext, require_auth  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
 from core.forensics import (  # noqa: E402
+    classify_raw_packet_spikes,
     evaluate_drain_forensics,
     make_case_display_id,
     make_drain_case_key,
@@ -815,10 +816,8 @@ async def get_raw_packets(
 
                 if delta_l >= 10.0:
                     tag = "Refuel"
-                    refuel_spikes += 1
                 elif delta_l <= -10.0:
-                    tag = "Drain / Drop"
-                    drop_spikes += 1
+                    tag = "Sustained Drop"
                 elif delta_l < -0.2:
                     tag = "Burn"
                 elif delta_l > 0.2:
@@ -887,6 +886,10 @@ async def get_raw_packets(
                 prev_ms = ts_ms
             matched_gps_cnt = len(packets)
 
+        slosh_spikes = 0
+        if stream_type == "fuel_lls" and packets:
+            refuel_spikes, drop_spikes, slosh_spikes = classify_raw_packet_spikes(packets)
+
         total_pkts = len(packets)
         truncated = total_pkts > limit
         out_packets = packets[-limit:] if truncated else packets
@@ -914,6 +917,7 @@ async def get_raw_packets(
             "gaps5mCount": gaps_5m,
             "refuelSpikes": refuel_spikes,
             "dropSpikes": drop_spikes,
+            "sloshSpikes": slosh_spikes,
             "firstTs": packets[0]["ts"] if packets else None,
             "lastTs": packets[-1]["ts"] if packets else None,
             "startDate": start_s,

@@ -20,7 +20,12 @@ if str(DASH) not in sys.path:
 
 from app.main import app as vercel_app  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
-from core.forensics import evaluate_drain_forensics, make_drain_case_key, shift_from_clock  # noqa: E402
+from core.forensics import (  # noqa: E402
+    classify_raw_packet_spikes,
+    evaluate_drain_forensics,
+    make_drain_case_key,
+    shift_from_clock,
+)
 from core.storage import TenantDrainCaseStore, TenantGeofenceStore, TenantTripRepoStore  # noqa: E402
 
 
@@ -242,3 +247,24 @@ def test_drain_forensics_engine_pilferage_vs_slosh_and_tenant_case_store(tmp_pat
     assert store.get_for("WCLAdmin", ck)["status"] == "CONFIRMED_THEFT"
     assert store.get_for("FortuneStonesAdmin", ck) is None
     assert store.list_for("FortuneStonesAdmin") == {}
+
+
+def test_raw_packet_slosh_recovery_classifier():
+    base_ms = 1_798_298_400_000
+    pkts = [
+        {"tsMs": base_ms, "fuelL": 541.1, "deltaL": 0.0, "tag": "Steady"},
+        {"tsMs": base_ms + 30_000, "fuelL": 523.8, "deltaL": -17.3, "tag": "Sustained Drop"},
+        {"tsMs": base_ms + 270_000, "fuelL": 545.6, "deltaL": 21.8, "tag": "Refuel"},
+        # Later: real sustained drop (-25L) that stays down for 15+ min
+        {"tsMs": base_ms + 2_000_000, "fuelL": 545.0, "deltaL": -0.6, "tag": "Burn"},
+        {"tsMs": base_ms + 2_030_000, "fuelL": 520.0, "deltaL": -25.0, "tag": "Sustained Drop"},
+        {"tsMs": base_ms + 2_600_000, "fuelL": 519.5, "deltaL": -0.5, "tag": "Burn"},
+        # Later: real refuel (+120L above recent max)
+        {"tsMs": base_ms + 4_000_000, "fuelL": 640.0, "deltaL": 120.5, "tag": "Refuel"},
+    ]
+    refuels, drops, slosh = classify_raw_packet_spikes(pkts)
+    assert pkts[1]["tag"] == "Slosh Dip (Recovered)"
+    assert pkts[2]["tag"] == "Slosh Rebound"
+    assert pkts[4]["tag"] == "Sustained Drop"
+    assert pkts[6]["tag"] == "Refuel"
+    assert (refuels, drops, slosh) == (1, 1, 2)

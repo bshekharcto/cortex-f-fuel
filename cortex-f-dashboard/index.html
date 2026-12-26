@@ -4793,20 +4793,27 @@
     function pktTagBadge(p) {
       const t = p.tag || "Steady";
       let cls = "badge-neutral";
+      let tip = "";
       if (t === "Refuel") cls = "badge-positive";
-      else if (t === "Drain / Drop") cls = "badge-negative";
+      else if (t === "Sustained Drop" || t === "Drop (Pending)" || t === "Drain / Drop") cls = "badge-negative";
       else if (t === "Burn" || t === "Moving" || t === "Active") cls = "badge-indigo";
-      else if (t === "Slosh / Rise") cls = "badge-warning";
+      else if (t === "Slosh Dip (Recovered)") {
+        cls = "badge-warning";
+        tip = `Temporary slope/tilt dip — fuel recovered ${p.recoveryPct != null ? p.recoveryPct + '%' : '≥60%'} within 15 min (not a real drain)`;
+      } else if (t === "Slosh Rebound") {
+        cls = "badge-warning";
+        tip = "Fuel level returning to pre-dip baseline after slope tilt (not a refuel)";
+      } else if (t === "Slosh / Rise") cls = "badge-warning";
       const gapTag = p.isGap ? ` <span class="badge badge-warning" title="Telemetry gap ≥ 5 min">GAP</span>` : "";
-      return `<span class="badge ${cls}">${t}</span>${gapTag}`;
+      return `<span class="badge ${cls}"${tip ? ` title="${tip}"` : ""}>${t}</span>${gapTag}`;
     }
 
     function filterAndSortPackets(packets, filterId, searchStr, sortDesc) {
       const q = (searchStr || "").trim().toLowerCase();
       let rows = (packets || []).filter(p => {
         if (filterId === "changes" && (p.deltaL === null || Math.abs(p.deltaL) < 1)) return false;
-        if (filterId === "refuel" && (p.deltaL === null || p.deltaL < 10)) return false;
-        if (filterId === "drop" && (p.deltaL === null || p.deltaL > -10)) return false;
+        if (filterId === "refuel" && p.tag !== "Refuel") return false;
+        if (filterId === "drop" && p.tag !== "Sustained Drop" && p.tag !== "Drop (Pending)") return false;
         if (filterId === "spikes" && (p.deltaL === null || Math.abs(p.deltaL) < 10)) return false;
         if (filterId === "gaps" && !p.isGap) return false;
         if (filterId === "statusA" && p.status !== "A") return false;
@@ -4852,9 +4859,9 @@
           <div class="pkt-stat-s">${sm.ignTransitions} ignition flips</div>
         </div>
         <div class="pkt-stat-box">
-          <div class="pkt-stat-k">Detected Spikes</div>
+          <div class="pkt-stat-k">Sustained Spikes</div>
           <div class="pkt-stat-v"><span style="color:var(--cx-green)">+${sm.refuelSpikes}</span> / <span style="color:var(--cx-red)">-${sm.dropSpikes}</span></div>
-          <div class="pkt-stat-s">Refuel (≥10L) / Drop (≤-10L)</div>
+          <div class="pkt-stat-s">${sm.sloshSpikes ? `${sm.sloshSpikes} tilt/slosh filtered` : "Refuel (≥10L) / Drop (≤-10L)"}</div>
         </div>
       `;
     }

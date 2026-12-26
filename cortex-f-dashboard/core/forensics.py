@@ -179,3 +179,72 @@ def evaluate_drain_forensics(
         "maxSpeedKph": max_speed_kph,
         "reasons": reasons,
     }
+
+
+def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 15 * 60_000) -> tuple[int, int, int]:
+    """
+    Upgrade single-step +/-10L raw packet tags using a 15-minute lookahead/lookback recovery check.
+    Prevents excavator slope-tilt dips and rebounds from masquerading as real drains or refuels.
+    Returns (refuel_spikes, sustained_drop_spikes, slosh_spikes).
+    """
+    n = len(packets)
+    refuel_spikes = 0
+    drop_spikes = 0
+    slosh_spikes = 0
+
+    for i, p in enumerate(packets):
+        fuel = p.get("fuelL")
+        delta = p.get("deltaL")
+        if fuel is None or delta is None:
+            continue
+        ts_i = int(p["tsMs"])
+
+        if delta <= -10.0:
+            pre_vals: list[float] = []
+            j = i - 1
+            while j >= 0 and (ts_i - int(packets[j]["tsMs"])) <= 5 * 60_000:
+                fv = packets[j].get("fuelL")
+                if fv is not None:
+                    pre_vals.append(float(fv))
+                j -= 1
+            pre_base = _median(pre_vals) if pre_vals else (float(fuel) - float(delta))
+
+            fut_vals: list[float] = []
+            k = i + 1
+            while k < n and (int(packets[k]["tsMs"]) - ts_i) <= window_ms:
+                fv = packets[k].get("fuelL")
+                if fv is not None:
+                    fut_vals.append(float(fv))
+                k += 1
+
+            if fut_vals:
+                fut_max = max(fut_vals)
+                drop_mag = max(abs(float(delta)), pre_base - float(fuel), 1.0)
+                rec_pct = round(((fut_max - float(fuel)) / drop_mag) * 100.0, 1)
+                p["recoveryPct"] = max(0.0, rec_pct)
+                if rec_pct >= 60.0:
+                    p["tag"] = "Slosh Dip (Recovered)"
+                    slosh_spikes += 1
+                else:
+                    p["tag"] = "Sustained Drop"
+                    drop_spikes += 1
+            else:
+                p["tag"] = "Drop (Pending)"
+                drop_spikes += 1
+
+        elif delta >= 10.0:
+            prior_vals: list[float] = []
+            j = i - 1
+            while j >= 0 and (ts_i - int(packets[j]["tsMs"])) <= window_ms:
+                fv = packets[j].get("fuelL")
+                if fv is not None:
+                    prior_vals.append(float(fv))
+                j -= 1
+            if prior_vals and (float(fuel) - max(prior_vals)) < 8.0:
+                p["tag"] = "Slosh Rebound"
+                slosh_spikes += 1
+            else:
+                p["tag"] = "Refuel"
+                refuel_spikes += 1
+
+    return refuel_spikes, drop_spikes, slosh_spikes
