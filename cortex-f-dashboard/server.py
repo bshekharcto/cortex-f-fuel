@@ -119,12 +119,13 @@ async def cortex_login(body: dict = Body(...)):
     return await client.login(username, password, cache=False)
 
 
-async def _get_omnicomm_assets(authorization: str | None = None) -> list[dict]:
+async def _get_omnicomm_assets(authorization: str | None = None, force_refresh: bool = False) -> list[dict]:
     scope = _auth_scope(authorization)
     ck = f"omnicomm_assets:{scope}"
-    cached = _cache_get(ck)
-    if cached is not None:
-        return cached["items"]
+    if not force_refresh:
+        cached = _cache_get(ck)
+        if cached is not None:
+            return cached["items"]
     assets = await client.request("GET", "/omnicomm/omnicomm-asset", incoming_auth=authorization)
     if not isinstance(assets, list):
         assets = []
@@ -136,16 +137,18 @@ async def _get_omnicomm_assets(authorization: str | None = None) -> list[dict]:
 async def get_wcl_fuel(
     startDate: str = Query(..., description="YYYY-MM-DD"),
     endDate: str = Query(..., description="YYYY-MM-DD"),
+    refresh: bool = Query(default=False, description="Bypass 60s cache and fetch fresh upstream data"),
     authorization: str | None = Header(default=None),
 ):
     scope = _auth_scope(authorization)
     cache_key = f"wcl_fuel:{scope}:{startDate}:{endDate}"
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return {**cached, "fromCache": True}
+    if not refresh:
+        item = _CACHE.get(cache_key)
+        if item and (time.time() - item[0]) < 60:
+            return {**item[1], "fromCache": True}
 
     try:
-        assets = await _get_omnicomm_assets(authorization)
+        assets = await _get_omnicomm_assets(authorization, force_refresh=refresh)
         asset_ids = [a["id"] for a in assets if a.get("id")]
 
         async def fetch_mileage():

@@ -1274,7 +1274,7 @@
           <div class="drp-wrap" id="drp-wrap">
             <button class="drp-trigger" id="drp-trigger" onclick="toggleDatePopover(event)">
               <i data-lucide="calendar"></i>
-              <span class="mono" id="drp-label">Dec 18 – Dec 24 · 7D</span>
+              <span class="mono" id="drp-label">Syncing Live 7D...</span>
               <i data-lucide="chevron-down" style="width:13px;height:13px;color:var(--cx-text-muted)"></i>
             </button>
 
@@ -1297,7 +1297,10 @@
 
             <span class="sync-pill" id="range-sync-pill"><i data-lucide="loader-2" class="cx-spin" style="width:13px;height:13px"></i><span id="range-sync-txt">Syncing...</span></span>
           </div>
-          <input type="text" class="cx-input" id="filter-search" placeholder="Search WCL asset or IMEI..." style="width:195px" oninput="applyFilters()" />
+          <button class="btn btn-secondary" id="live-refresh-btn" onclick="forceRefreshLiveData()" title="Force refresh live data from Cognecto API" aria-label="Refresh live data" style="width:32px;height:31px;padding:0;justify-content:center">
+            <i data-lucide="refresh-cw" style="width:13px;height:13px"></i>
+          </button>
+          <input type="text" class="cx-input" id="filter-search" placeholder="Search asset or IMEI..." style="width:195px" oninput="applyFilters()" />
         </div>
       </div>
 
@@ -2257,6 +2260,12 @@
       return d.toISOString().slice(0, 10);
     }
 
+    function fmtIstDate(offsetDays = 0) {
+      // Exact India IST (UTC+5:30) calendar date so Today/7D matches beta.cognecto.com
+      const nowIstMs = Date.now() + (5.5 * 3600 * 1000) + (offsetDays * 86400000);
+      return new Date(nowIstMs).toISOString().slice(0, 10);
+    }
+
     function fmtPrettyRange(s, e, days) {
       const m = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
       const f = iso => {
@@ -2284,12 +2293,12 @@
     function selectDatePreset(days, btn) {
       document.querySelectorAll("#preset-range-bar .drp-preset-btn").forEach(b => b.classList.remove("active"));
       if (btn) btn.classList.add("active");
-      const end = new Date();
-      const start = new Date(end.getTime() - Math.max(0, days - 1) * 86400000);
-      document.getElementById("date-start").value = fmtIsoDate(start);
-      document.getElementById("date-end").value = fmtIsoDate(end);
+      const startStr = fmtIstDate(-Math.max(0, days - 1));
+      const endStr = fmtIstDate(0);
+      document.getElementById("date-start").value = startStr;
+      document.getElementById("date-end").value = endStr;
       closeDatePopover();
-      fetchLiveDateRange(fmtIsoDate(start), fmtIsoDate(end), `${days}D`);
+      fetchLiveDateRange(startStr, endStr, `${days}D`, false);
     }
 
     function applyCustomDateRange() {
@@ -2301,20 +2310,29 @@
       }
       document.querySelectorAll("#preset-range-bar .drp-preset-btn").forEach(b => b.classList.remove("active"));
       closeDatePopover();
-      fetchLiveDateRange(s, e, `${s} → ${e}`);
+      fetchLiveDateRange(s, e, `${s} → ${e}`, false);
     }
 
-    async function fetchLiveDateRange(startDate, endDate, label) {
+    function forceRefreshLiveData() {
+      const s = document.getElementById("date-start")?.value || fmtIstDate(-6);
+      const e = document.getElementById("date-end")?.value || fmtIstDate(0);
+      fetchLiveDateRange(s, e, `${activeDaysCount}D`, true);
+    }
+
+    async function fetchLiveDateRange(startDate, endDate, label, forceRefresh = false) {
       const pill = document.getElementById("range-sync-pill");
       const txt = document.getElementById("range-sync-txt");
       const applyBtn = document.getElementById("apply-date-btn");
+      const refBtn = document.getElementById("live-refresh-btn");
       if (pill) pill.classList.add("show");
-      if (txt) txt.textContent = `Fetching ${label} live from WCL API...`;
+      if (txt) txt.textContent = `Syncing ${label} live from Cognecto API...`;
       if (applyBtn) applyBtn.disabled = true;
+      if (refBtn) refBtn.style.opacity = "0.5";
       lucide.createIcons();
 
       try {
-        const res = await cortexFetch(`/api/cortex/wcl-fuel?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`);
+        const q = `startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}${forceRefresh ? "&refresh=1" : ""}`;
+        const res = await cortexFetch(`/api/cortex/wcl-fuel?${q}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         hydrateLiveData(data, true);
@@ -2327,10 +2345,12 @@
         if (txt) txt.textContent = `Live API unavailable (${err.message})`;
         setTimeout(() => { if (pill) pill.classList.remove("show"); }, 3500);
         if (applyBtn) applyBtn.disabled = false;
+        if (refBtn) refBtn.style.opacity = "1";
         return;
       }
       if (pill) pill.classList.remove("show");
       if (applyBtn) applyBtn.disabled = false;
+      if (refBtn) refBtn.style.opacity = "1";
     }
 
     function fmtINR(liters) {
@@ -4029,11 +4049,8 @@
       populateFilters();
       applyTheme(activeTheme, false);
       applyFilters();
-      if (!IS_WCL_USER) {
-        const end = new Date();
-        const start = new Date(end.getTime() - 6 * 86400000);
-        fetchLiveDateRange(fmtIsoDate(start), fmtIsoDate(end), "7D");
-      }
+      // Always pull fresh live 7D IST data from api.cognecto.com on load (never stay stuck on static snapshot!)
+      fetchLiveDateRange(fmtIstDate(-6), fmtIstDate(0), "7D", false);
       lucide.createIcons();
     });
   </script>
