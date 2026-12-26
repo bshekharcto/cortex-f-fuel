@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import uuid
+from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -516,6 +517,339 @@ async def get_asset_curve(
         return out
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"chartData error: {exc}") from exc
+
+
+@app.get("/api/cortex/raw-packets")
+async def get_raw_packets(
+    assetId: int = Query(...),
+    startDate: str = Query(..., description="YYYY-MM-DD"),
+    endDate: str = Query(..., description="YYYY-MM-DD"),
+    includeGps: bool = Query(default=True, description="Merge nearest GPS/Status/Speed telemetry packet"),
+    limit: int = Query(default=5000, ge=100, le=20000),
+    refresh: bool = Query(default=False),
+    authorization: str | None = Header(default=None),
+):
+    """Un-downsampled raw LLS fuel records enriched with Ignition, GPS, Status (A/N), Speed & Gaps."""
+    scope = _auth_scope(authorization)
+    cache_key = f"raw_pkts:{scope}:{assetId}:{startDate}:{endDate}:{int(includeGps)}:{limit}"
+    if not refresh:
+        item = _CACHE.get(cache_key)
+        if item and (time.time() - item[0]) < 60:
+            return {**item[1], "fromCache": True}
+
+    try:
+        # Build date list inside [startDate, endDate] for GPS playback-route enrichment (cap to 7 most recent days)
+        d0 = datetime.strptime(startDate[:10], "%Y-%m-%d").date()
+        d1 = datetime.strptime(endDate[:10], "%Y-%m-%d").date()
+        if d1 < d0:
+            d0, d1 = d1, d0
+        total_days = (d1 - d0).days + 1
+        gps_start = d1 - timedelta(days=min(total_days - 1, 6))
+        gps_dates = [(gps_start + timedelta(days=i)).isoformat() for i in range((d1 - gps_start).days + 1)]
+
+        async def fetch_gps_days():
+            if not includeGps:
+                return []
+            results = await asyncio.gather(
+                *[
+                    client.request(
+                        "GET",
+                        "/map/playback-route",
+                        params={"assetId": assetId, "playbackDate": ds},
+                        incoming_auth=authorization,
+                    )
+                    for ds in gps_dates
+                ],
+                return_exceptions=True,
+            )
+            merged = []
+            for r in results:
+                if isinstance(r, list):
+                    merged.extend(r)
+            return merged
+
+        chart_res, gps_raw = await asyncio.gather(
+            client.request(
+                "POST",
+                "/omnicomm/chartData",
+                json_body={
+                    "parameter": "Fuel Tank (in ltr)",
+                    "status": "Normal",
+                    "startDateTime": f"{startDate} 00:00:00",
+                    "endDateTime": f"{endDate} 23:59:59",
+                    "assetIds": [assetId],
+                },
+                incoming_auth=authorization,
+            ),
+            fetch_gps_days(),
+            return_exceptions=True,
+        )
+
+        entry = None
+        if isinstance(chart_res, dict) and chart_res:
+            entry = chart_res if "canData" in chart_res else next(iter(chart_res.values()))
+
+        win_start_ms = int(datetime.strptime(f"{startDate} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        win_end_ms = int(datetime.strptime(f"{endDate} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+        raw_can_in = (entry.get("canData") or []) if isinstance(entry, dict) else []
+        raw_ign_in = (entry.get("ignitionData") or []) if isinstance(entry, dict) else []
+
+        raw_can = sorted(
+            [
+                (int(float(p[0])), float(p[1]))
+                for p in raw_can_in
+                if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
+            ],
+            key=lambda p: p[0],
+        )
+        raw_ign = sorted(
+            [
+                (int(float(p[0])), int(float(p[1]) > 0))
+                for p in raw_ign_in
+                if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
+            ],
+            key=lambda p: p[0],
+        )
+        ign_ts = [p[0] for p in raw_ign]
+
+        # Normalize GPS packets onto the same IST-wall-clock-as-UTC-ms timeline as chartData
+        gps_pts = []
+        if isinstance(gps_raw, list):
+            seen_g = set()
+            for g in gps_raw:
+                if not isinstance(g, dict):
+                    continue
+                dt_u = _parse_iso_utc(g.get("timestamp") or "")
+                if dt_u is None:
+                    continue
+                # Convert UTC epoch -> IST wall-clock encoded as UTC ms (+5h30m)
+                g_ms = int((dt_u.timestamp() + 19800.0) * 1000.0)
+                if g_ms < win_start_ms or g_ms > win_end_ms or g_ms in seen_g:
+                    continue
+                seen_g.add(g_ms)
+                lat = g.get("latitude")
+                lon = g.get("longitude")
+                try:
+                    lat_f = round(float(lat), 6) if lat is not None else None
+                    lon_f = round(float(lon), 6) if lon is not None else None
+                except Exception:
+                    lat_f, lon_f = None, None
+                try:
+                    alt_f = round(float(g.get("altitude")), 1) if g.get("altitude") is not None else None
+                except Exception:
+                    alt_f = None
+                try:
+                    spd_raw = float(g["latestSpeed"]) if g.get("latestSpeed") is not None else None
+                except Exception:
+                    spd_raw = None
+                gps_pts.append({
+                    "ms": g_ms,
+                    "lat": lat_f,
+                    "lon": lon_f,
+                    "alt": alt_f,
+                    "status": (g.get("vehicleStatus") or "").strip().upper() or None,
+                    "speed": spd_raw,
+                })
+            gps_pts.sort(key=lambda x: x["ms"])
+            # Compute speed (km/h) from consecutive GPS points where latestSpeed is null
+            for i in range(len(gps_pts)):
+                if gps_pts[i]["speed"] is not None:
+                    gps_pts[i]["speed"] = round(gps_pts[i]["speed"], 1)
+                    continue
+                if i == 0:
+                    gps_pts[i]["speed"] = 0.0
+                    continue
+                prev, cur = gps_pts[i - 1], gps_pts[i]
+                dt_s = (cur["ms"] - prev["ms"]) / 1000.0
+                if (
+                    dt_s >= 2.0
+                    and dt_s <= 600.0
+                    and prev["lat"] is not None
+                    and prev["lon"] is not None
+                    and cur["lat"] is not None
+                    and cur["lon"] is not None
+                ):
+                    dist_m = _haversine_m(prev["lat"], prev["lon"], cur["lat"], cur["lon"])
+                    kph = (dist_m / dt_s) * 3.6
+                    gps_pts[i]["speed"] = round(kph if kph <= 110.0 else 0.0, 1)
+                else:
+                    gps_pts[i]["speed"] = 0.0
+
+        gps_ts = [g["ms"] for g in gps_pts]
+
+        def match_ign(ts_ms: int):
+            if not ign_ts:
+                return None
+            idx = bisect_left(ign_ts, ts_ms)
+            if idx < len(ign_ts) and ign_ts[idx] == ts_ms:
+                return raw_ign[idx][1]
+            if idx > 0:
+                return raw_ign[idx - 1][1]
+            return None
+
+        def match_gps(ts_ms: int):
+            if not gps_ts:
+                return None, None
+            idx = bisect_left(gps_ts, ts_ms)
+            best = None
+            best_diff = 120001  # max 120 seconds match window
+            for cand in (idx - 1, idx):
+                if 0 <= cand < len(gps_ts):
+                    diff = abs(gps_ts[cand] - ts_ms)
+                    if diff < best_diff:
+                        best_diff = diff
+                        best = gps_pts[cand]
+            if best is None:
+                return None, None
+            return best, round(best_diff / 1000.0, 1)
+
+        packets = []
+        stream_type = "fuel_lls"
+        matched_gps_cnt = 0
+        refuel_spikes = 0
+        drop_spikes = 0
+        gaps_5m = 0
+        intervals = []
+        max_gap_sec = 0.0
+
+        if raw_can:
+            prev_ms = None
+            prev_fuel = None
+            for seq_i, (ts_ms, fuel_val) in enumerate(raw_can, 1):
+                fuel_r = round(fuel_val, 2)
+                delta_l = round(fuel_r - prev_fuel, 2) if prev_fuel is not None else 0.0
+                dt_sec = round((ts_ms - prev_ms) / 1000.0, 1) if prev_ms is not None else 0.0
+                if prev_ms is not None and dt_sec >= 0:
+                    intervals.append(dt_sec)
+                    if dt_sec > max_gap_sec:
+                        max_gap_sec = dt_sec
+                    if dt_sec >= 300.0:
+                        gaps_5m += 1
+
+                rate_lhr = None
+                if dt_sec >= 15.0 and delta_l < -0.1:
+                    r_calc = (-delta_l / (dt_sec / 3600.0))
+                    if r_calc <= 250.0:
+                        rate_lhr = round(r_calc, 1)
+
+                if delta_l >= 10.0:
+                    tag = "Refuel"
+                    refuel_spikes += 1
+                elif delta_l <= -10.0:
+                    tag = "Drain / Drop"
+                    drop_spikes += 1
+                elif delta_l < -0.2:
+                    tag = "Burn"
+                elif delta_l > 0.2:
+                    tag = "Slosh / Rise"
+                else:
+                    tag = "Steady"
+
+                g_pkt, g_lag = match_gps(ts_ms)
+                if g_pkt is not None:
+                    matched_gps_cnt += 1
+
+                ts_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                packets.append({
+                    "seq": seq_i,
+                    "tsMs": ts_ms,
+                    "ts": ts_str,
+                    "fuelL": fuel_r,
+                    "deltaL": delta_l,
+                    "dtSec": dt_sec,
+                    "rateLhr": rate_lhr,
+                    "ign": match_ign(ts_ms),
+                    "status": g_pkt["status"] if g_pkt else None,
+                    "speedKph": g_pkt["speed"] if g_pkt else None,
+                    "lat": g_pkt["lat"] if g_pkt else None,
+                    "lon": g_pkt["lon"] if g_pkt else None,
+                    "alt": g_pkt["alt"] if g_pkt else None,
+                    "gpsLagSec": g_lag,
+                    "tag": tag,
+                    "isGap": dt_sec >= 300.0,
+                })
+                prev_ms = ts_ms
+                prev_fuel = fuel_r
+        elif gps_pts:
+            # GPS-only equipment (e.g., FortuneStones without LLS installed yet) still gets full packet inspection!
+            stream_type = "gps_only"
+            prev_ms = None
+            for seq_i, g in enumerate(gps_pts, 1):
+                ts_ms = g["ms"]
+                dt_sec = round((ts_ms - prev_ms) / 1000.0, 1) if prev_ms is not None else 0.0
+                if prev_ms is not None and dt_sec >= 0:
+                    intervals.append(dt_sec)
+                    if dt_sec > max_gap_sec:
+                        max_gap_sec = dt_sec
+                    if dt_sec >= 300.0:
+                        gaps_5m += 1
+                ts_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                spd = g["speed"] or 0.0
+                packets.append({
+                    "seq": seq_i,
+                    "tsMs": ts_ms,
+                    "ts": ts_str,
+                    "fuelL": None,
+                    "deltaL": None,
+                    "dtSec": dt_sec,
+                    "rateLhr": None,
+                    "ign": 1 if g["status"] == "A" else (0 if g["status"] == "N" else None),
+                    "status": g["status"],
+                    "speedKph": spd,
+                    "lat": g["lat"],
+                    "lon": g["lon"],
+                    "alt": g["alt"],
+                    "gpsLagSec": 0.0,
+                    "tag": "Moving" if spd >= 2.0 else ("Active" if g["status"] == "A" else "Parked"),
+                    "isGap": dt_sec >= 300.0,
+                })
+                prev_ms = ts_ms
+            matched_gps_cnt = len(packets)
+
+        total_pkts = len(packets)
+        truncated = total_pkts > limit
+        out_packets = packets[-limit:] if truncated else packets
+
+        fuel_vals = [p["fuelL"] for p in packets if p["fuelL"] is not None]
+        intervals_sorted = sorted(intervals)
+        median_int = round(intervals_sorted[len(intervals_sorted) // 2], 1) if intervals_sorted else 0.0
+
+        summary = {
+            "streamType": stream_type,
+            "totalFuelPackets": len(raw_can),
+            "totalGpsPackets": len(gps_pts),
+            "totalPackets": total_pkts,
+            "returnedCount": len(out_packets),
+            "truncated": truncated,
+            "gpsMatchedPct": round((matched_gps_cnt / max(1, total_pkts)) * 100.0, 1) if total_pkts else 0.0,
+            "ignTransitions": len(extract_ign_transitions([[p[0], p[1]] for p in raw_ign])),
+            "minFuelL": round(min(fuel_vals), 1) if fuel_vals else None,
+            "maxFuelL": round(max(fuel_vals), 1) if fuel_vals else None,
+            "openFuelL": round(fuel_vals[0], 1) if fuel_vals else None,
+            "closeFuelL": round(fuel_vals[-1], 1) if fuel_vals else None,
+            "netDeltaL": round(fuel_vals[-1] - fuel_vals[0], 1) if len(fuel_vals) >= 2 else 0.0,
+            "medianIntervalSec": median_int,
+            "maxGapSec": round(max_gap_sec, 1),
+            "gaps5mCount": gaps_5m,
+            "refuelSpikes": refuel_spikes,
+            "dropSpikes": drop_spikes,
+            "firstTs": packets[0]["ts"] if packets else None,
+            "lastTs": packets[-1]["ts"] if packets else None,
+            "startDate": startDate,
+            "endDate": endDate,
+        }
+
+        payload = {
+            "assetId": assetId,
+            "summary": summary,
+            "packets": out_packets,
+            "fromCache": False,
+        }
+        _CACHE[cache_key] = (time.time(), payload)
+        return payload
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"raw-packets error: {exc}") from exc
 
 
 @app.get("/api/cortex/tv-monitor")

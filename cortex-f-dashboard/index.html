@@ -1197,6 +1197,51 @@
       color: var(--cx-text); cursor: pointer; transition: border-color 0.14s ease;
     }
     .rfp-asset-chip:hover { border-color: var(--cx-primary); color: var(--cx-primary); }
+
+    /* Raw Fuel Data & NOC Packet Inspector */
+    .pkt-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+    }
+    .pkt-toolbar-grp { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .pkt-summary-strip {
+      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px;
+      margin-bottom: 11px;
+    }
+    @media (max-width: 1180px) { .pkt-summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 680px) { .pkt-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .pkt-stat-box {
+      background: var(--cx-surface-soft); border: 1px solid var(--cx-border);
+      border-radius: 9px; padding: 8px 11px;
+    }
+    .pkt-stat-k { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-faint); }
+    .pkt-stat-v { font-size: 14.5px; font-weight: 700; color: var(--cx-text-strong); margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .pkt-stat-s { font-size: 10.5px; color: var(--cx-text-muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pkt-lvl-cell { display: inline-flex; align-items: center; gap: 7px; justify-content: flex-end; }
+    .pkt-lvl-bar { width: 52px; height: 5px; border-radius: 999px; background: var(--cx-track); overflow: hidden; display: inline-block; }
+    .pkt-lvl-fill { height: 100%; border-radius: 999px; background: #4F7FF0; }
+    .pkt-pager {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--cx-border);
+      font-size: 11.5px; color: var(--cx-text-muted);
+    }
+    .pkt-json-row td { background: var(--cx-surface-soft) !important; padding: 10px 14px !important; }
+    .pkt-json-pre {
+      margin: 0; padding: 9px 12px; border-radius: 8px;
+      background: #0F172A; color: #E2E8F0; border: 1px solid #1E293B;
+      font-family: var(--cx-mono); font-size: 11px; line-height: 1.5;
+      overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .pkt-gps-link {
+      color: var(--cx-primary); text-decoration: none; font-family: var(--cx-mono); font-size: 11px;
+    }
+    .pkt-gps-link:hover { text-decoration: underline; }
+    .raw-inline-btn {
+      padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 600;
+      border: 1px solid var(--cx-border-strong); background: var(--cx-surface-soft);
+      color: var(--cx-text); cursor: pointer; transition: all 0.14s ease;
+    }
+    .raw-inline-btn:hover { border-color: var(--cx-primary); color: var(--cx-primary); background: var(--cx-primary-soft); }
   </style>
 </head>
 <body>
@@ -1566,6 +1611,7 @@
                 <button class="seg-btn active" id="ftab-table" onclick="switchFleetTab('table', this)">Equipment Table</button>
                 <button class="seg-btn" id="ftab-scatter" onclick="switchFleetTab('scatter', this)">Class Efficiency Scatter</button>
                 <button class="seg-btn" id="ftab-top" onclick="switchFleetTab('top', this)">Top-10 Leaderboard</button>
+                <button class="seg-btn" id="ftab-raw" onclick="switchFleetTab('raw', this)">Raw Fuel Data</button>
               </div>
             </div>
 
@@ -1585,6 +1631,7 @@
                       <th class="num">Est. CO₂</th>
                       <th>Cutoff / Voltage</th>
                       <th>Sensor Health</th>
+                      <th style="text-align:right">Raw</th>
                     </tr>
                   </thead>
                   <tbody id="fleet-tbody"></tbody>
@@ -1619,6 +1666,55 @@
                   </div>
                 </div>
               </div>
+            </div>
+
+            <!-- Tab 4: Clean Raw Fuel Records Explorer (Every Un-Downsampled Sensor Reading) -->
+            <div id="fleet-pane-raw" style="display:none">
+              <div class="pkt-toolbar">
+                <div class="pkt-toolbar-grp">
+                  <select class="cx-select" id="ana-raw-asset" onchange="onAnalyticsRawAssetChange(this.value)" style="min-width:255px"></select>
+                  <div class="noc-mini-pills" id="ana-raw-filters">
+                    <button class="noc-mini-pill active" data-f="all" onclick="setAnalyticsRawFilter('all', this)">All Records</button>
+                    <button class="noc-mini-pill" data-f="changes" onclick="setAnalyticsRawFilter('changes', this)">Changes (|Δ|≥1L)</button>
+                    <button class="noc-mini-pill" data-f="refuel" onclick="setAnalyticsRawFilter('refuel', this)">Refuels (+10L)</button>
+                    <button class="noc-mini-pill" data-f="drop" onclick="setAnalyticsRawFilter('drop', this)">Drops (-10L)</button>
+                    <button class="noc-mini-pill" data-f="gaps" onclick="setAnalyticsRawFilter('gaps', this)">Gaps (≥5m)</button>
+                  </div>
+                </div>
+                <div class="pkt-toolbar-grp">
+                  <input type="text" class="cx-input" id="ana-raw-search" placeholder="Filter HH:MM, date, tag..." oninput="anaRawState.page=1; renderAnalyticsRawTable()" style="width:170px" />
+                  <button class="btn btn-secondary" id="ana-raw-sort-btn" onclick="toggleAnalyticsRawSort()" style="padding:5px 10px;font-size:11.5px">Newest ↓</button>
+                  <button class="btn btn-secondary" onclick="exportRawPacketsCsv('analytics')" style="padding:5px 10px;font-size:11.5px">
+                    <i data-lucide="download" style="width:13px;height:13px"></i> CSV
+                  </button>
+                  <button class="rfp-sensor-btn" onclick="openPacketsInCommandCenter(anaRawState.assetName)" style="padding:5px 10px;font-size:11.5px">
+                    Packet Inspector ↗
+                  </button>
+                </div>
+              </div>
+
+              <div class="pkt-summary-strip" id="ana-raw-summary"></div>
+
+              <div class="table-wrap" style="max-height:430px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:9px">
+                <table class="cx-table compact">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Timestamp (IST)</th>
+                      <th class="num">Fuel Level (L)</th>
+                      <th class="num">Delta (Δ L)</th>
+                      <th class="num">Δt</th>
+                      <th>Ignition</th>
+                      <th>Status</th>
+                      <th class="num">Speed</th>
+                      <th>Classification</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ana-raw-tbody"></tbody>
+                </table>
+              </div>
+
+              <div class="pkt-pager" id="ana-raw-pager"></div>
             </div>
           </div>
         </section>
@@ -1701,6 +1797,7 @@
                   <button class="noc-tab-btn" id="ntab-events" onclick="switchNocDataTab('events', this)"><span id="ntab-events-lbl">Fuel Events</span> (<span id="noc-ev-count">0</span>)</button>
                   <button class="noc-tab-btn" id="ntab-mileage" onclick="switchNocDataTab('mileage', this)">Daily Mileage vs Target (<span id="noc-mil-count">0</span>)</button>
                   <button class="noc-tab-btn" id="ntab-chart" onclick="switchNocDataTab('chart', this)">Compact Telemetry Chart</button>
+                  <button class="noc-tab-btn" id="ntab-packets" onclick="switchNocDataTab('packets', this)">Packet Inspector (<span id="noc-pkt-count">—</span>)</button>
                 </div>
 
                 <!-- Tab 1: 7-Day Daily Sensor Audit Ledger -->
@@ -1767,6 +1864,53 @@
                     </div>
                   </div>
                   <div class="chart-wrap sm"><canvas id="nocChart"></canvas></div>
+                </div>
+
+                <!-- Tab 5: Packet-Level Telemetry Inspector (Un-Downsampled Fuel + Ignition + GPS + Status + JSON) -->
+                <div id="noc-pane-packets" style="display:none">
+                  <div class="pkt-summary-strip" id="noc-pkt-summary"></div>
+
+                  <div class="pkt-toolbar">
+                    <div class="noc-mini-pills" id="noc-pkt-filters">
+                      <button class="noc-mini-pill active" data-f="all" onclick="setNocPktFilter('all', this)">All Packets</button>
+                      <button class="noc-mini-pill" data-f="changes" onclick="setNocPktFilter('changes', this)">Changes (|Δ|≥1L)</button>
+                      <button class="noc-mini-pill" data-f="spikes" onclick="setNocPktFilter('spikes', this)">Spikes (|Δ|≥10L)</button>
+                      <button class="noc-mini-pill" data-f="gaps" onclick="setNocPktFilter('gaps', this)">Gaps (≥5m)</button>
+                      <button class="noc-mini-pill" data-f="statusA" onclick="setNocPktFilter('statusA', this)">Status A</button>
+                      <button class="noc-mini-pill" data-f="statusN" onclick="setNocPktFilter('statusN', this)">Status N</button>
+                    </div>
+                    <div class="pkt-toolbar-grp">
+                      <input type="text" class="cx-input" id="noc-pkt-search" placeholder="Search time, epoch, tag..." oninput="nocPktState.page=1; renderNocPacketsTable()" style="width:170px" />
+                      <button class="btn btn-secondary" id="noc-pkt-sort-btn" onclick="toggleNocPktSort()" style="padding:5px 10px;font-size:11.5px">Newest ↓</button>
+                      <button class="btn btn-secondary" onclick="loadNocPackets(true)" title="Force reload live packets" style="padding:5px 9px;font-size:11.5px">↻</button>
+                      <button class="btn btn-secondary" onclick="exportRawPacketsCsv('noc')" style="padding:5px 10px;font-size:11.5px">
+                        <i data-lucide="download" style="width:13px;height:13px"></i> Export Full CSV
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="table-wrap" style="max-height:460px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:9px">
+                    <table class="cx-table compact">
+                      <thead>
+                        <tr>
+                          <th>Seq</th>
+                          <th>Timestamp (IST) / Epoch</th>
+                          <th class="num">Fuel Level (L)</th>
+                          <th class="num">Δ Fuel</th>
+                          <th class="num">Δt (Gap)</th>
+                          <th class="num">Rate</th>
+                          <th>Ign</th>
+                          <th>Status</th>
+                          <th class="num">Speed</th>
+                          <th>GPS (Lat, Lon · Alt)</th>
+                          <th>Tag</th>
+                        </tr>
+                      </thead>
+                      <tbody id="noc-pkt-tbody"></tbody>
+                    </table>
+                  </div>
+
+                  <div class="pkt-pager" id="noc-pkt-pager"></div>
                 </div>
               </div>
 
@@ -1841,9 +1985,12 @@
                       <button class="noc-mini-pill" id="fc-df-jumps" onclick="setFcDataFilter('jumps', this)">Refuel / Drain Jumps (≥15 L)</button>
                       <button class="noc-mini-pill" id="fc-df-ign" onclick="setFcDataFilter('ign', this)">Ignition ON/OFF Transitions</button>
                     </div>
-                    <button class="btn btn-secondary" style="padding:4px 10px;font-size:11.5px" onclick="downloadAssetCurveCsv()">
-                      <i data-lucide="download" style="width:13px;height:13px"></i> Export CSV
-                    </button>
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <button class="rfp-sensor-btn" onclick="const pt=document.getElementById('ntab-packets'); if(pt){switchNocDataTab('packets', pt); pt.scrollIntoView({behavior:'smooth',block:'center'});}">Full Packet Inspector ↑</button>
+                      <button class="btn btn-secondary" style="padding:4px 10px;font-size:11.5px" onclick="downloadAssetCurveCsv()">
+                        <i data-lucide="download" style="width:13px;height:13px"></i> Export CSV
+                      </button>
+                    </div>
                   </div>
                   <div class="table-wrap" style="max-height:275px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:8px">
                     <table class="cx-table compact">
@@ -2460,6 +2607,8 @@
         const data = await res.json();
         if (seq !== _liveFetchSeq) return; // Ignore stale out-of-order response
         _curveInFlight.clear();
+        _rawPktCache.clear();
+        _rawPktInFlight.clear();
         hydrateLiveData(data, true);
         populateFilters(true);
         applyFilters();
@@ -2827,6 +2976,7 @@
       renderFleetTable();
       if (document.getElementById("fleet-pane-scatter").style.display !== "none") renderScatterChart();
       if (document.getElementById("fleet-pane-top").style.display !== "none") renderTopBurnChart();
+      if (document.getElementById("fleet-pane-raw").style.display !== "none") renderAnalyticsRawTab();
     }
 
     // ==================== PAGE 1: EXECUTIVE OVERVIEW ====================
@@ -3492,8 +3642,26 @@
       document.getElementById("fleet-pane-table").style.display = tab === "table" ? "block" : "none";
       document.getElementById("fleet-pane-scatter").style.display = tab === "scatter" ? "block" : "none";
       document.getElementById("fleet-pane-top").style.display = tab === "top" ? "block" : "none";
+      document.getElementById("fleet-pane-raw").style.display = tab === "raw" ? "block" : "none";
       if (tab === "scatter") requestAnimationFrame(() => renderScatterChart());
       if (tab === "top") requestAnimationFrame(() => renderTopBurnChart());
+      if (tab === "raw") requestAnimationFrame(() => renderAnalyticsRawTab());
+    }
+
+    function openAnalyticsRawFuel(assetName) {
+      anaRawState.assetName = assetName;
+      anaRawState.page = 1;
+      const rawBtn = document.getElementById("ftab-raw");
+      if (rawBtn) switchFleetTab("raw", rawBtn);
+      const sec = document.getElementById("fleet-matrix-section");
+      if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function openPacketsInCommandCenter(assetName) {
+      if (assetName) selectedAssetName = assetName;
+      switchView("command");
+      const pTab = document.getElementById("ntab-packets");
+      if (pTab) switchNocDataTab("packets", pTab);
     }
 
     function renderFleetTable() {
@@ -3536,9 +3704,12 @@
             <td class="num" style="color:var(--cx-text-muted)">${a.totalFuelConsumption > 0 ? Math.round(a.totalFuelConsumption * 2.68).toLocaleString() + ' kg' : '—'}</td>
             <td style="font-size:11.5px"><span class="mono">${a.recommendedCutoff || '—'}</span></td>
             <td><span class="badge badge-${a.tone}">${a.status}</span></td>
+            <td style="text-align:right">
+              <button class="raw-inline-btn" onclick="event.stopPropagation();openAnalyticsRawFuel('${a.name.replace(/'/g, "\\'")}')" title="View every raw fuel level record in Analytics">Raw</button>
+            </td>
           </tr>
         `;
-      }).join("") || `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--cx-text-muted)">No WCL equipment matches filter.</td></tr>`;
+      }).join("") || `<tr><td colspan="11" style="text-align:center;padding:24px;color:var(--cx-text-muted)">No equipment matches filter.</td></tr>`;
     }
 
     let scatterClass = "";
@@ -3845,10 +4016,12 @@
       nocDataTab = tab;
       btn.parentElement.querySelectorAll(".noc-tab-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
-      ["ledger", "events", "mileage", "chart"].forEach(p => {
-        document.getElementById("noc-pane-" + p).style.display = p === tab ? "block" : "none";
+      ["ledger", "events", "mileage", "chart", "packets"].forEach(p => {
+        const el = document.getElementById("noc-pane-" + p);
+        if (el) el.style.display = p === tab ? "block" : "none";
       });
       if (tab === "chart") requestAnimationFrame(() => renderNocChart(ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0]));
+      if (tab === "packets") requestAnimationFrame(() => loadNocPackets(false));
     }
 
     function renderNocRail() {
@@ -4036,8 +4209,415 @@
       }).join("") || `<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No daily mileage records in /fuel-mileage-chart for this equipment.</td></tr>`;
 
       if (nocDataTab === "chart") renderNocChart(a);
+      if (nocDataTab === "packets") loadNocPackets(false);
+      else {
+        const cachedP = getCachedRawPackets(a);
+        const cntEl = document.getElementById("noc-pkt-count");
+        if (cntEl) cntEl.textContent = cachedP ? cachedP.summary.totalPackets.toLocaleString() : "—";
+      }
       renderAssetFinalStepCard(a);
       lucide.createIcons();
+    }
+
+    // ==================== RAW FUEL DATA (ANALYTICS) & PACKET INSPECTOR (COMMAND CENTER) ====================
+    const _rawPktCache = new Map();
+    const _rawPktInFlight = new Map();
+    const PKT_PAGE_SIZE = 100;
+
+    const anaRawState = { assetName: "", filter: "all", sortDesc: true, page: 1 };
+    const nocPktState = { filter: "all", sortDesc: true, page: 1, expandedSeq: null };
+
+    function _rawPktKey(a) {
+      const s = RAW.dateRange?.start || fmtIstDate(0);
+      const e = RAW.dateRange?.end || fmtIstDate(0);
+      return `${a.id}:${s}:${e}`;
+    }
+
+    function getCachedRawPackets(a) {
+      if (!a || !a.id) return null;
+      return _rawPktCache.get(_rawPktKey(a)) || null;
+    }
+
+    async function fetchRawPacketsForAsset(a, forceRefresh = false) {
+      if (!a || !a.id) return null;
+      const s = RAW.dateRange?.start || fmtIstDate(0);
+      const e = RAW.dateRange?.end || fmtIstDate(0);
+      const key = `${a.id}:${s}:${e}`;
+      if (!forceRefresh && _rawPktCache.has(key)) return _rawPktCache.get(key);
+      if (!forceRefresh && _rawPktInFlight.has(key)) return _rawPktInFlight.get(key);
+
+      const prom = (async () => {
+        const url = `/api/cortex/raw-packets?assetId=${encodeURIComponent(a.id)}&startDate=${encodeURIComponent(s)}&endDate=${encodeURIComponent(e)}&includeGps=true&limit=5000${forceRefresh ? "&refresh=1" : ""}`;
+        const res = await cortexFetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        _rawPktCache.set(key, data);
+        return data;
+      })();
+
+      _rawPktInFlight.set(key, prom);
+      try {
+        return await prom;
+      } finally {
+        _rawPktInFlight.delete(key);
+      }
+    }
+
+    function fmtGapSec(sec) {
+      if (sec === null || sec === undefined) return "—";
+      const s = Number(sec);
+      if (s < 60) return `${s.toFixed(0)}s`;
+      if (s < 3600) return `${(s / 60).toFixed(1)}m`;
+      return `${(s / 3600).toFixed(1)}h`;
+    }
+
+    function pktTagBadge(p) {
+      const t = p.tag || "Steady";
+      let cls = "badge-neutral";
+      if (t === "Refuel") cls = "badge-positive";
+      else if (t === "Drain / Drop") cls = "badge-negative";
+      else if (t === "Burn" || t === "Moving" || t === "Active") cls = "badge-indigo";
+      else if (t === "Slosh / Rise") cls = "badge-warning";
+      const gapTag = p.isGap ? ` <span class="badge badge-warning" title="Telemetry gap ≥ 5 min">GAP</span>` : "";
+      return `<span class="badge ${cls}">${t}</span>${gapTag}`;
+    }
+
+    function filterAndSortPackets(packets, filterId, searchStr, sortDesc) {
+      const q = (searchStr || "").trim().toLowerCase();
+      let rows = (packets || []).filter(p => {
+        if (filterId === "changes" && (p.deltaL === null || Math.abs(p.deltaL) < 1)) return false;
+        if (filterId === "refuel" && (p.deltaL === null || p.deltaL < 10)) return false;
+        if (filterId === "drop" && (p.deltaL === null || p.deltaL > -10)) return false;
+        if (filterId === "spikes" && (p.deltaL === null || Math.abs(p.deltaL) < 10)) return false;
+        if (filterId === "gaps" && !p.isGap) return false;
+        if (filterId === "statusA" && p.status !== "A") return false;
+        if (filterId === "statusN" && p.status !== "N") return false;
+        if (q) {
+          const hay = `${p.seq} ${p.ts} ${p.tsMs} ${p.fuelL ?? ""} ${p.tag || ""} ${p.status || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (sortDesc) rows = [...rows].reverse();
+      return rows;
+    }
+
+    function renderRawSummaryBoxes(el, data, a) {
+      if (!el || !data || !data.summary) return;
+      const sm = data.summary;
+      const isGpsOnly = sm.streamType === "gps_only";
+      el.innerHTML = `
+        <div class="pkt-stat-box">
+          <div class="pkt-stat-k">Raw Packets (${getRangeTag()})</div>
+          <div class="pkt-stat-v">${sm.totalPackets.toLocaleString()}${sm.truncated ? "+" : ""}</div>
+          <div class="pkt-stat-s">${isGpsOnly ? "GPS-only stream (0 LLS)" : `${sm.totalFuelPackets.toLocaleString()} LLS · ${sm.totalGpsPackets.toLocaleString()} GPS`}</div>
+        </div>
+        <div class="pkt-stat-box">
+          <div class="pkt-stat-k">Open → Close Fuel</div>
+          <div class="pkt-stat-v">${sm.openFuelL !== null ? `${sm.openFuelL} → ${sm.closeFuelL} L` : "No LLS"}</div>
+          <div class="pkt-stat-s">Net Δ: ${sm.netDeltaL >= 0 ? "+" : ""}${sm.netDeltaL} L · ${a.site}</div>
+        </div>
+        <div class="pkt-stat-box">
+          <div class="pkt-stat-k">Tank Min / Max</div>
+          <div class="pkt-stat-v">${sm.minFuelL !== null ? `${sm.minFuelL} / ${sm.maxFuelL} L` : "—"}</div>
+          <div class="pkt-stat-s">Window: ${getRangeWindowText()}</div>
+        </div>
+        <div class="pkt-stat-box">
+          <div class="pkt-stat-k">Packet Cadence</div>
+          <div class="pkt-stat-v">${fmtGapSec(sm.medianIntervalSec)}</div>
+          <div class="pkt-stat-s">Max gap: ${fmtGapSec(sm.maxGapSec)} (${sm.gaps5mCount} ≥5m)</div>
+        </div>
+        <div class="pkt-stat-box">
+          <div class="pkt-stat-k">GPS Sync &amp; Ign</div>
+          <div class="pkt-stat-v">${sm.gpsMatchedPct}% GPS</div>
+          <div class="pkt-stat-s">${sm.ignTransitions} ignition flips</div>
+        </div>
+        <div class="pkt-stat-box">
+          <div class="pkt-stat-k">Detected Spikes</div>
+          <div class="pkt-stat-v"><span style="color:var(--cx-green)">+${sm.refuelSpikes}</span> / <span style="color:var(--cx-red)">-${sm.dropSpikes}</span></div>
+          <div class="pkt-stat-s">Refuel (≥10L) / Drop (≤-10L)</div>
+        </div>
+      `;
+    }
+
+    // ---- Analytics Page: Raw Fuel Data Tab ----
+    async function renderAnalyticsRawTab() {
+      const sel = document.getElementById("ana-raw-asset");
+      const tbody = document.getElementById("ana-raw-tbody");
+      const sumEl = document.getElementById("ana-raw-summary");
+      const pager = document.getElementById("ana-raw-pager");
+      if (!sel || !tbody) return;
+
+      const list = [...getFilteredAssets()].sort((x, y) => (y.totalFuelConsumption - x.totalFuelConsumption) || (y.currentFuelLevel - x.currentFuelLevel));
+      if (!list.length) {
+        sel.innerHTML = `<option value="">No assets in filter</option>`;
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--cx-text-muted)">No equipment matches current filter.</td></tr>`;
+        return;
+      }
+      if (!anaRawState.assetName || !list.some(x => x.name === anaRawState.assetName)) {
+        anaRawState.assetName = list[0].name;
+      }
+      sel.innerHTML = list.map(a =>
+        `<option value="${a.name.replace(/"/g, "&quot;")}" ${a.name === anaRawState.assetName ? "selected" : ""}>${a.name} · ${a.site} (${Math.round(a.totalFuelConsumption)}L burned · ${Math.round(a.currentFuelLevel)}L now)</option>`
+      ).join("");
+
+      const asset = list.find(x => x.name === anaRawState.assetName) || list[0];
+      const cached = getCachedRawPackets(asset);
+      if (!cached) {
+        if (sumEl) sumEl.innerHTML = "";
+        if (pager) pager.innerHTML = "";
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:28px;color:var(--cx-text-muted)">Fetching every raw fuel record for <strong>${asset.name}</strong> (${getRangeLong()})...</td></tr>`;
+        try {
+          await fetchRawPacketsForAsset(asset, false);
+        } catch (err) {
+          tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--cx-red)">Failed to fetch raw records: ${err.message}</td></tr>`;
+          return;
+        }
+      }
+      renderAnalyticsRawTable();
+    }
+
+    function onAnalyticsRawAssetChange(name) {
+      anaRawState.assetName = name;
+      anaRawState.page = 1;
+      renderAnalyticsRawTab();
+    }
+
+    function setAnalyticsRawFilter(f, btn) {
+      anaRawState.filter = f;
+      anaRawState.page = 1;
+      if (btn) {
+        btn.parentElement.querySelectorAll(".noc-mini-pill").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+      }
+      renderAnalyticsRawTable();
+    }
+
+    function toggleAnalyticsRawSort() {
+      anaRawState.sortDesc = !anaRawState.sortDesc;
+      anaRawState.page = 1;
+      const b = document.getElementById("ana-raw-sort-btn");
+      if (b) b.textContent = anaRawState.sortDesc ? "Newest ↓" : "Oldest ↑";
+      renderAnalyticsRawTable();
+    }
+
+    function setAnalyticsRawPage(p) {
+      anaRawState.page = Math.max(1, p);
+      renderAnalyticsRawTable();
+    }
+
+    function renderAnalyticsRawTable() {
+      const asset = ASSETS.find(x => x.name === anaRawState.assetName);
+      const tbody = document.getElementById("ana-raw-tbody");
+      const sumEl = document.getElementById("ana-raw-summary");
+      const pager = document.getElementById("ana-raw-pager");
+      if (!asset || !tbody) return;
+      const data = getCachedRawPackets(asset);
+      if (!data) return;
+
+      renderRawSummaryBoxes(sumEl, data, asset);
+      const q = document.getElementById("ana-raw-search")?.value || "";
+      const filtered = filterAndSortPackets(data.packets, anaRawState.filter, q, anaRawState.sortDesc);
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PKT_PAGE_SIZE));
+      if (anaRawState.page > totalPages) anaRawState.page = totalPages;
+      const startIdx = (anaRawState.page - 1) * PKT_PAGE_SIZE;
+      const slice = filtered.slice(startIdx, startIdx + PKT_PAGE_SIZE);
+      const maxFuel = Math.max(Number(data.summary.maxFuelL || 0), asset.currentFuelLevel || 0, 1);
+
+      tbody.innerHTML = slice.map(p => {
+        const pct = p.fuelL !== null ? Math.min(100, Math.max(0, Math.round((p.fuelL / maxFuel) * 100))) : 0;
+        const dCol = p.deltaL >= 10 ? "var(--cx-green);font-weight:700" : p.deltaL <= -10 ? "var(--cx-red);font-weight:700" : p.deltaL < -0.2 ? "var(--cx-orange)" : "var(--cx-text-muted)";
+        return `
+          <tr>
+            <td class="mono" style="color:var(--cx-text-faint)">#${p.seq}</td>
+            <td class="mono" style="font-weight:600;white-space:nowrap">${p.ts}</td>
+            <td class="num">
+              ${p.fuelL !== null ? `<div class="pkt-lvl-cell"><span class="pkt-lvl-bar"><span class="pkt-lvl-fill" style="width:${pct}%"></span></span><strong class="mono">${p.fuelL.toFixed(1)} L</strong></div>` : `<span style="color:var(--cx-text-faint)">—</span>`}
+            </td>
+            <td class="num mono" style="color:${dCol}">${p.deltaL !== null ? ((p.deltaL >= 0 ? "+" : "") + p.deltaL.toFixed(2)) : "—"}</td>
+            <td class="num mono" style="color:${p.isGap ? 'var(--cx-orange);font-weight:700' : 'var(--cx-text-muted)'}">${fmtGapSec(p.dtSec)}</td>
+            <td>${p.ign === 1 ? '<span class="badge badge-positive">ON</span>' : p.ign === 0 ? '<span class="badge badge-negative">OFF</span>' : '<span class="badge badge-neutral">—</span>'}</td>
+            <td>${p.status === "A" ? '<span class="badge badge-positive">A</span>' : p.status === "N" ? '<span class="badge badge-neutral">N</span>' : '<span style="color:var(--cx-text-faint)">—</span>'}</td>
+            <td class="num mono">${p.speedKph !== null ? p.speedKph.toFixed(1) + " km/h" : "—"}</td>
+            <td>${pktTagBadge(p)}</td>
+          </tr>`;
+      }).join("") || `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--cx-text-muted)">No raw records match this filter in ${getRangeLong()}.</td></tr>`;
+
+      if (pager) {
+        const showFrom = filtered.length ? startIdx + 1 : 0;
+        const showTo = Math.min(filtered.length, startIdx + slice.length);
+        pager.innerHTML = `
+          <span>Showing <strong class="mono">${showFrom}–${showTo}</strong> of <strong class="mono">${filtered.length.toLocaleString()}</strong> matching records (${data.summary.totalPackets.toLocaleString()} total in ${getRangeTag()})${data.summary.truncated ? " · latest 5,000 loaded" : ""}</span>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button class="btn btn-secondary" style="padding:3px 9px;font-size:11px" ${anaRawState.page <= 1 ? "disabled" : ""} onclick="setAnalyticsRawPage(${anaRawState.page - 1})">← Prev</button>
+            <span class="mono">Page ${anaRawState.page} / ${totalPages}</span>
+            <button class="btn btn-secondary" style="padding:3px 9px;font-size:11px" ${anaRawState.page >= totalPages ? "disabled" : ""} onclick="setAnalyticsRawPage(${anaRawState.page + 1})">Next →</button>
+          </div>
+        `;
+      }
+      lucide.createIcons();
+    }
+
+    // ---- Command Center: Full Packet-Level Telemetry Inspector ----
+    async function loadNocPackets(forceRefresh = false) {
+      const a = ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0];
+      const tbody = document.getElementById("noc-pkt-tbody");
+      const sumEl = document.getElementById("noc-pkt-summary");
+      const pager = document.getElementById("noc-pkt-pager");
+      if (!a || !tbody) return;
+
+      nocPktState.expandedSeq = null;
+      const cached = !forceRefresh ? getCachedRawPackets(a) : null;
+      if (!cached) {
+        if (sumEl) sumEl.innerHTML = "";
+        if (pager) pager.innerHTML = "";
+        tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;padding:30px;color:var(--cx-text-muted)">Loading un-downsampled packets (Fuel LLS + Ignition + GPS + Status A/N) for <strong>${a.name}</strong> (${getRangeLong()})...</td></tr>`;
+        try {
+          await fetchRawPacketsForAsset(a, forceRefresh);
+        } catch (err) {
+          tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;padding:24px;color:var(--cx-red)">Failed to load packet stream: ${err.message}</td></tr>`;
+          return;
+        }
+      }
+      if (selectedAssetName !== a.name) return;
+      renderNocPacketsTable();
+      if (fcViewMode === "data") renderFcDataTable(a);
+    }
+
+    function setNocPktFilter(f, btn) {
+      nocPktState.filter = f;
+      nocPktState.page = 1;
+      nocPktState.expandedSeq = null;
+      if (btn) {
+        btn.parentElement.querySelectorAll(".noc-mini-pill").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+      }
+      renderNocPacketsTable();
+    }
+
+    function toggleNocPktSort() {
+      nocPktState.sortDesc = !nocPktState.sortDesc;
+      nocPktState.page = 1;
+      const b = document.getElementById("noc-pkt-sort-btn");
+      if (b) b.textContent = nocPktState.sortDesc ? "Newest ↓" : "Oldest ↑";
+      renderNocPacketsTable();
+    }
+
+    function setNocPktPage(p) {
+      nocPktState.page = Math.max(1, p);
+      nocPktState.expandedSeq = null;
+      renderNocPacketsTable();
+    }
+
+    function toggleNocPktExpand(seq) {
+      nocPktState.expandedSeq = nocPktState.expandedSeq === seq ? null : seq;
+      renderNocPacketsTable();
+    }
+
+    function renderNocPacketsTable() {
+      const a = ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0];
+      const tbody = document.getElementById("noc-pkt-tbody");
+      const sumEl = document.getElementById("noc-pkt-summary");
+      const pager = document.getElementById("noc-pkt-pager");
+      if (!a || !tbody) return;
+      const data = getCachedRawPackets(a);
+      if (!data) return;
+
+      const cntEl = document.getElementById("noc-pkt-count");
+      if (cntEl) cntEl.textContent = data.summary.totalPackets.toLocaleString();
+      renderRawSummaryBoxes(sumEl, data, a);
+
+      const q = document.getElementById("noc-pkt-search")?.value || "";
+      const filtered = filterAndSortPackets(data.packets, nocPktState.filter, q, nocPktState.sortDesc);
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PKT_PAGE_SIZE));
+      if (nocPktState.page > totalPages) nocPktState.page = totalPages;
+      const startIdx = (nocPktState.page - 1) * PKT_PAGE_SIZE;
+      const slice = filtered.slice(startIdx, startIdx + PKT_PAGE_SIZE);
+      const maxFuel = Math.max(Number(data.summary.maxFuelL || 0), a.currentFuelLevel || 0, 1);
+
+      tbody.innerHTML = slice.map(p => {
+        const pct = p.fuelL !== null ? Math.min(100, Math.max(0, Math.round((p.fuelL / maxFuel) * 100))) : 0;
+        const dCol = p.deltaL >= 10 ? "var(--cx-green);font-weight:700" : p.deltaL <= -10 ? "var(--cx-red);font-weight:700" : p.deltaL < -0.2 ? "var(--cx-orange)" : "var(--cx-text-muted)";
+        const isExp = nocPktState.expandedSeq === p.seq;
+        const gpsHtml = (p.lat !== null && p.lon !== null)
+          ? `<a class="pkt-gps-link" href="https://maps.google.com/?q=${p.lat},${p.lon}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open exact GPS point in Google Maps (sync lag: ${p.gpsLagSec ?? 0}s)">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</a>${p.alt !== null ? `<div style="font-size:10px;color:var(--cx-text-faint)">${p.alt}m · ±${p.gpsLagSec ?? 0}s</div>` : ""}`
+          : `<span style="color:var(--cx-text-faint)">No GPS</span>`;
+
+        const mainRow = `
+          <tr class="clickable" onclick="toggleNocPktExpand(${p.seq})" title="Click to inspect raw JSON packet">
+            <td class="mono" style="color:var(--cx-text-faint);white-space:nowrap">${isExp ? "▾" : "▸"} #${p.seq}</td>
+            <td class="mono" style="white-space:nowrap">
+              <div style="font-weight:600;color:var(--cx-text-strong)">${p.ts}</div>
+              <div style="font-size:10px;color:var(--cx-text-faint)">${p.tsMs}</div>
+            </td>
+            <td class="num">
+              ${p.fuelL !== null ? `<div class="pkt-lvl-cell"><span class="pkt-lvl-bar"><span class="pkt-lvl-fill" style="width:${pct}%"></span></span><strong class="mono">${p.fuelL.toFixed(2)} L</strong></div>` : `<span style="color:var(--cx-text-faint)">—</span>`}
+            </td>
+            <td class="num mono" style="color:${dCol}">${p.deltaL !== null ? ((p.deltaL >= 0 ? "+" : "") + p.deltaL.toFixed(2)) : "—"}</td>
+            <td class="num mono" style="color:${p.isGap ? 'var(--cx-orange);font-weight:700' : 'var(--cx-text-muted)'}">${fmtGapSec(p.dtSec)}</td>
+            <td class="num mono" style="color:var(--cx-text-muted)">${p.rateLhr !== null ? p.rateLhr.toFixed(1) + " L/h" : "—"}</td>
+            <td>${p.ign === 1 ? '<span class="badge badge-positive">ON</span>' : p.ign === 0 ? '<span class="badge badge-negative">OFF</span>' : '<span class="badge badge-neutral">—</span>'}</td>
+            <td>${p.status === "A" ? '<span class="badge badge-positive">A</span>' : p.status === "N" ? '<span class="badge badge-neutral">N</span>' : '<span style="color:var(--cx-text-faint)">—</span>'}</td>
+            <td class="num mono">${p.speedKph !== null ? p.speedKph.toFixed(1) : "—"}</td>
+            <td style="white-space:nowrap">${gpsHtml}</td>
+            <td style="white-space:nowrap">${pktTagBadge(p)}</td>
+          </tr>`;
+
+        if (!isExp) return mainRow;
+        const jsonObj = {
+          assetId: a.id,
+          assetName: a.name,
+          imei: a.imei || null,
+          ...p
+        };
+        return mainRow + `
+          <tr class="pkt-json-row">
+            <td colspan="11">
+              <div style="font-size:10.5px;font-weight:600;color:var(--cx-text-muted);margin-bottom:5px">RAW PACKET PAYLOAD · SEQ #${p.seq} (Click row again to collapse)</div>
+              <pre class="pkt-json-pre">${JSON.stringify(jsonObj, null, 2)}</pre>
+            </td>
+          </tr>`;
+      }).join("") || `<tr><td colspan="11" style="text-align:center;padding:24px;color:var(--cx-text-muted)">No packets match this filter in ${getRangeLong()}.</td></tr>`;
+
+      if (pager) {
+        const showFrom = filtered.length ? startIdx + 1 : 0;
+        const showTo = Math.min(filtered.length, startIdx + slice.length);
+        pager.innerHTML = `
+          <span>Showing <strong class="mono">${showFrom}–${showTo}</strong> of <strong class="mono">${filtered.length.toLocaleString()}</strong> packets (${data.summary.totalPackets.toLocaleString()} total in ${getRangeTag()}) · Click any row for raw JSON</span>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button class="btn btn-secondary" style="padding:3px 9px;font-size:11px" ${nocPktState.page <= 1 ? "disabled" : ""} onclick="setNocPktPage(${nocPktState.page - 1})">← Prev</button>
+            <span class="mono">Page ${nocPktState.page} / ${totalPages}</span>
+            <button class="btn btn-secondary" style="padding:3px 9px;font-size:11px" ${nocPktState.page >= totalPages ? "disabled" : ""} onclick="setNocPktPage(${nocPktState.page + 1})">Next →</button>
+          </div>
+        `;
+      }
+      lucide.createIcons();
+    }
+
+    function exportRawPacketsCsv(source) {
+      const a = source === "analytics"
+        ? ASSETS.find(x => x.name === anaRawState.assetName)
+        : (ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0]);
+      const data = a ? getCachedRawPackets(a) : null;
+      if (!a || !data || !data.packets || !data.packets.length) return;
+      const lines = ["seq,timestamp_ist,epoch_ms,fuel_level_l,delta_l,dt_sec,inst_rate_lhr,ignition,vehicle_status,speed_kph,latitude,longitude,altitude_m,gps_lag_sec,tag,is_gap"];
+      data.packets.forEach(p => {
+        lines.push([
+          p.seq, p.ts, p.tsMs,
+          p.fuelL ?? "", p.deltaL ?? "", p.dtSec ?? "", p.rateLhr ?? "",
+          p.ign === 1 ? "ON" : p.ign === 0 ? "OFF" : "",
+          p.status ?? "", p.speedKph ?? "",
+          p.lat ?? "", p.lon ?? "", p.alt ?? "", p.gpsLagSec ?? "",
+          `"${(p.tag || "").replace(/"/g, '""')}"`, p.isGap ? "1" : "0"
+        ].join(","));
+      });
+      const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${a.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_${activeDaysCount}d_raw_packets.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
     }
 
     // ==================== LAST STEP CARD: HIGH-RES FUEL + IGNITION (GRAPH ⇄ DATA FLIP) ====================
@@ -4347,8 +4927,35 @@
     }
 
     function renderFcDataTable(a) {
-      const { pts, ign } = getAssetCurveSeries(a);
       const tbody = document.getElementById("fc-data-tbody");
+      const rawData = getCachedRawPackets(a);
+      // Prefer full un-downsampled raw packets when available; trigger live load in background if not yet cached
+      if (!rawData && a && a.id) {
+        fetchRawPacketsForAsset(a, false).then(() => {
+          if (selectedAssetName === a.name && fcViewMode === "data") renderFcDataTable(a);
+        }).catch(() => {});
+      }
+
+      if (rawData && rawData.packets && rawData.packets.length && fcDataFilter !== "ign") {
+        let rows = rawData.packets.filter(p => {
+          if (p.fuelL === null) return false;
+          if (fcDataFilter === "jumps" && Math.abs(p.deltaL || 0) < 15) return false;
+          return true;
+        });
+        rows = [...rows].reverse();
+        tbody.innerHTML = rows.slice(0, 500).map(r => `
+          <tr>
+            <td class="mono">${r.ts}</td>
+            <td class="num" style="font-weight:600">${r.fuelL.toFixed(2)} L</td>
+            <td class="num" style="color:${r.deltaL >= 15 ? 'var(--cx-green);font-weight:700' : r.deltaL <= -15 ? 'var(--cx-red);font-weight:700' : 'var(--cx-text-muted)'}">${r.deltaL >= 0 ? '+' : ''}${r.deltaL.toFixed(2)}</td>
+            <td>${r.ign === 1 ? '<span class="badge badge-positive">ON</span>' : r.ign === 0 ? '<span class="badge badge-negative">OFF</span>' : '<span class="badge badge-neutral">—</span>'}</td>
+            <td>${pktTagBadge(r)}</td>
+          </tr>
+        `).join("") || `<tr><td colspan="5" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No raw records match this filter.</td></tr>`;
+        return;
+      }
+
+      const { pts, ign } = getAssetCurveSeries(a);
       if (!pts.length && !ign.length) {
         tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--cx-text-muted)">No continuous ${getRangeLong()} LLS packets recorded for this equipment.</td></tr>`;
         return;
@@ -4409,6 +5016,10 @@
 
     function downloadAssetCurveCsv() {
       const a = ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0];
+      if (a && getCachedRawPackets(a)?.packets?.length) {
+        exportRawPacketsCsv("noc");
+        return;
+      }
       const { pts } = getAssetCurveSeries(a);
       if (!pts.length) return;
       const lines = ["timestamp_utc,fuel_level_liters,delta_liters"];
