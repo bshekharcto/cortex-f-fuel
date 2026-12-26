@@ -778,8 +778,9 @@ function renderDrawPreview() {
 }
 
 async function saveDrawnGeofence() {
+  const toast = (m, t = "info") => (typeof window.showCortexToast === "function" ? window.showCortexToast(m, t) : null);
   const nm = (document.getElementById("draw-gf-name")?.value || "").trim();
-  if (!nm) { alert("Please enter a geofence name (e.g., Seam-4 Load Face)."); return; }
+  if (!nm) { toast("Please enter a geofence name (e.g., Seam-4 Load Face).", "warning"); return; }
 
   const payload = {
     name: nm,
@@ -788,11 +789,11 @@ async function saveDrawnGeofence() {
     color: ZONE_ROLE_META[MAP_STATE.draw.role]?.color || "#5B5CF6",
   };
   if (MAP_STATE.draw.shape === "circle") {
-    if (!MAP_STATE.draw.center) { alert("Click on the map first to place the circle center."); return; }
+    if (!MAP_STATE.draw.center) { toast("Click on the map first to place the circle center.", "warning"); return; }
     payload.center = MAP_STATE.draw.center;
     payload.radiusM = MAP_STATE.draw.radiusM;
   } else {
-    if (MAP_STATE.draw.polyPts.length < 3) { alert("Click at least 3 points on the map to form a polygon."); return; }
+    if (MAP_STATE.draw.polyPts.length < 3) { toast("Click at least 3 points on the map to form a polygon.", "warning"); return; }
     payload.coordinates = MAP_STATE.draw.polyPts;
   }
 
@@ -818,9 +819,10 @@ async function saveDrawnGeofence() {
     renderConfigZoneChips();
     const gfCntEl = document.getElementById("mf-stat-gf");
     if (gfCntEl) gfCntEl.textContent = MAP_STATE.geofences.length;
+    toast(`Geofence "${gf.name}" saved`, "success");
     if (MAP_STATE.selectedAssetId) await loadAssetShiftTrips();
   } catch (err) {
-    alert("Failed to save geofence: " + err.message);
+    toast("Failed to save geofence: " + err.message, "error");
   }
 }
 
@@ -1386,9 +1388,14 @@ async function submitAiPatternFeedback(action) {
     if (action === "confirm" && alsoSaveGeofences) {
       await refreshMapFleet(false);
     }
+    if (typeof window.showCortexToast === "function") {
+      window.showCortexToast(action === "confirm" ? "AI corridor saved to Trip Repository" : "Pattern rejected — AI updated", "success");
+    }
     await loadAssetShiftTrips();
   } catch (err) {
-    alert("Failed to save AI feedback: " + err.message);
+    if (typeof window.showCortexToast === "function") {
+      window.showCortexToast("Failed to save AI feedback: " + err.message, "error");
+    }
   }
 }
 
