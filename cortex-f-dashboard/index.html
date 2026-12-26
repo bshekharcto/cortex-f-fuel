@@ -12,7 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="./map_module.js?v=8"></script>
+  <script src="./map_module.js?v=9"></script>
   <style>
     :root {
       /* Cortex Family Light Theme Tokens */
@@ -340,13 +340,15 @@
     .btn-secondary { background: var(--cx-surface); color: var(--cx-text); border: 1px solid var(--cx-border); }
     .btn-secondary:hover { border-color: var(--cx-border-strong); background: var(--cx-surface-soft); }
 
-    /* Filter Bar (Pages 1 & 2) */
+    /* Filter Bar (Sticky below Top Header on Pages 1 & 2) */
     .filter-bar {
       background: var(--cx-header-bg);
       border-bottom: 1px solid var(--cx-border);
-      padding: 9px 24px;
+      padding: 8px 24px;
       display: flex; align-items: center; justify-content: space-between;
       gap: 10px; flex-wrap: wrap;
+      position: sticky; top: 56px; z-index: 18;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
     .filter-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .cx-select, .cx-input {
@@ -504,7 +506,8 @@
     .grid-62-38 { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
     .grid-50-50 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
     .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
-    @media (max-width: 1240px) { .grid-3 { grid-template-columns: 1fr; } }
+    .grid-3.compact-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 1240px) { .grid-3, .grid-3.compact-2 { grid-template-columns: 1fr; } }
     @media (max-width: 1120px) { .grid-62-38, .grid-50-50 { grid-template-columns: 1fr; } }
 
     /* Executive KPI Enhancements */
@@ -669,9 +672,9 @@
       overflow: hidden;
       display: flex;
       flex-direction: column;
-      max-height: calc(100vh - 108px);
+      max-height: calc(100vh - 134px);
       position: sticky;
-      top: 74px;
+      top: 116px;
     }
     .noc-rail-head {
       padding: 12px 14px;
@@ -1389,6 +1392,11 @@
           <span>Switch timeline here to sync all NOC charts, ledger &amp; fuel curve</span>
         </div>
         <div class="filter-group">
+          <div class="seg-control" id="quick-range-pills" title="1-click timeline switch">
+            <button class="seg-btn active" data-days="1" onclick="selectDatePreset(1, this)">1D</button>
+            <button class="seg-btn" data-days="7" onclick="selectDatePreset(7, this)">7D</button>
+            <button class="seg-btn" data-days="30" onclick="selectDatePreset(30, this)">30D</button>
+          </div>
           <div class="drp-wrap" id="drp-wrap">
             <button class="drp-trigger" id="drp-trigger" onclick="toggleDatePopover(event)">
               <i data-lucide="calendar"></i>
@@ -1487,8 +1495,8 @@
             </div>
           </div>
 
-          <!-- Row 3: 5-Mine Site Performance Leaderboard (Interactive Site Drilldown) -->
-          <div class="cx-card" style="margin-bottom:16px;padding:16px 20px">
+          <!-- Row 3: Mine Site Performance Leaderboard (Auto-hidden for single-site tenants) -->
+          <div class="cx-card" id="site-scorecard-card" style="margin-bottom:16px;padding:16px 20px">
             <div class="card-header" style="margin-bottom:10px">
               <div>
                 <div class="card-title">Mine Site Fuel &amp; Operations Scorecard</div>
@@ -1576,9 +1584,9 @@
           </div>
 
           <!-- Row 4: 3-Column High-Signal Operational Trio -->
-          <div class="grid-3">
-            <!-- Col 1: Top 6 Fuel Consumers Watchlist -->
-            <div class="cx-card">
+          <div class="grid-3" id="overview-trio-grid">
+            <!-- Col 1: Top 6 Fuel Consumers Watchlist (Auto-hidden for <= 3 assets) -->
+            <div class="cx-card" id="top6-card">
               <div class="card-header" style="margin-bottom:10px">
                 <div>
                   <div class="card-title" id="top6-card-title">Top 6 Fuel Consumers</div>
@@ -1785,9 +1793,14 @@
                     </div>
                     <div id="noc-meta" style="font-size:11.5px;color:var(--cx-text-muted);margin-top:3px">—</div>
                   </div>
-                  <button class="btn btn-secondary" onclick="switchView('overview')">
-                    <i data-lucide="arrow-left"></i> Fuel Analytics
-                  </button>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-secondary" onclick="openAssetOnMap(selectedAssetName)" title="Locate this equipment on Live Fleet Map &amp; AI Trips">
+                      <i data-lucide="map-pin"></i> View on Map
+                    </button>
+                    <button class="btn btn-secondary" onclick="switchView('overview')">
+                      <i data-lucide="arrow-left"></i> Fuel Analytics
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2204,6 +2217,7 @@
                     </div>
                     <div id="mr-asset-meta" style="font-size:10.5px;color:var(--cx-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Click any machine on the map or tree</div>
                   </div>
+                  <button class="rfp-sensor-btn" onclick="openMapAssetInCommandCenter()" title="Open this equipment in Command Center (Fuel Curve &amp; Raw Packets)" style="padding:3px 8px;font-size:10.5px;flex-shrink:0">Fuel &amp; Packets ↗</button>
                   <button class="tree-zoom-btn" onclick="closeMapInspector()" title="Close panel &amp; expand map (Esc)" style="font-size:15px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;flex-shrink:0">✕</button>
                 </div>
 
@@ -2635,9 +2649,17 @@
       if (wrap && !wrap.contains(ev.target)) closeDatePopover();
     });
 
+    function syncRangePresetHighlight(days) {
+      document.querySelectorAll("#preset-range-bar .drp-preset-btn").forEach(b => {
+        b.classList.toggle("active", Number(b.dataset.days) === days);
+      });
+      document.querySelectorAll("#quick-range-pills .seg-btn").forEach(b => {
+        b.classList.toggle("active", Number(b.dataset.days) === days);
+      });
+    }
+
     function selectDatePreset(days, btn) {
-      document.querySelectorAll("#preset-range-bar .drp-preset-btn").forEach(b => b.classList.remove("active"));
-      if (btn) btn.classList.add("active");
+      syncRangePresetHighlight(days);
       const startStr = fmtIstDate(-Math.max(0, days - 1));
       const endStr = fmtIstDate(0);
       document.getElementById("date-start").value = startStr;
@@ -2653,7 +2675,7 @@
         alert("Please select a valid Start Date <= End Date.");
         return;
       }
-      document.querySelectorAll("#preset-range-bar .drp-preset-btn").forEach(b => b.classList.remove("active"));
+      syncRangePresetHighlight(-1);
       closeDatePopover();
       fetchLiveDateRange(s, e, `${s} → ${e}`, false);
     }
@@ -2784,6 +2806,27 @@
 
     function openInCommandCenter(assetName) {
       selectedAssetName = assetName;
+      switchView("command");
+    }
+
+    async function openAssetOnMap(assetName) {
+      const target = ASSETS.find(a => a.name === assetName) || ASSETS.find(a => a.name === selectedAssetName);
+      switchView("map");
+      if (typeof focusMapAssetByIdOrName === "function") {
+        await focusMapAssetByIdOrName(target ? target.id : null, target ? target.name : assetName);
+      }
+    }
+
+    function openMapAssetInCommandCenter() {
+      if (typeof MAP_STATE === "undefined" || !MAP_STATE.selectedAssetId) {
+        switchView("command");
+        return;
+      }
+      const mAsset = (MAP_STATE.assets || []).find(a => a.id === MAP_STATE.selectedAssetId);
+      const match = mAsset
+        ? (ASSETS.find(x => x.id === mAsset.id) || ASSETS.find(x => x.name.trim().toUpperCase() === (mAsset.name || "").trim().toUpperCase()))
+        : null;
+      if (match) selectedAssetName = match.name;
       switchView("command");
     }
 
@@ -3025,11 +3068,20 @@
       const prevClass = preserveVals ? document.getElementById("filter-class").value : "ALL";
       const sites = [...new Set(ASSETS.map(a => a.site))].sort();
       const classes = [...new Set(ASSETS.map(a => a.assetClass))].sort();
-      document.getElementById("filter-site").innerHTML = `<option value="ALL">All ${CLIENT_LABEL} Sites (${sites.length})</option>` + sites.map(s => `<option value="${s}">${s}</option>`).join("");
-      document.getElementById("filter-class").innerHTML = `<option value="ALL">All Classes (${classes.length})</option>` + classes.map(c => `<option value="${c}">${c}</option>`).join("");
+      const siteEl = document.getElementById("filter-site");
+      const clsEl = document.getElementById("filter-class");
+      siteEl.innerHTML = `<option value="ALL">All ${CLIENT_LABEL} Sites (${sites.length})</option>` + sites.map(s => `<option value="${s}">${s}</option>`).join("");
+      clsEl.innerHTML = `<option value="ALL">All Classes (${classes.length})</option>` + classes.map(c => `<option value="${c}">${c}</option>`).join("");
       if (preserveVals) {
-        if (sites.includes(prevSite)) document.getElementById("filter-site").value = prevSite;
-        if (classes.includes(prevClass)) document.getElementById("filter-class").value = prevClass;
+        if (sites.includes(prevSite)) siteEl.value = prevSite;
+        if (classes.includes(prevClass)) clsEl.value = prevClass;
+      }
+      // Adaptive multi-tenant UI: hide redundant single-option site/class selectors when tenant has only 1 site/class
+      if (hasLoadedLiveData) {
+        siteEl.style.display = sites.length <= 1 ? "none" : "";
+        clsEl.style.display = classes.length <= 1 ? "none" : "";
+        if (sites.length <= 1) siteEl.value = "ALL";
+        if (classes.length <= 1) clsEl.value = "ALL";
       }
       const navCmdEl = document.getElementById("nav-cmd-cnt");
       if (navCmdEl) navCmdEl.textContent = ASSETS.length;
@@ -3253,11 +3305,7 @@
         </div>
       `;
 
-      // Row 2: 5-Mine Site Performance Scorecard (always shows all mines so user can click to filter!)
-      const activeSiteFilter = document.getElementById("filter-site").value;
-      document.getElementById("site-filter-indicator").textContent = activeSiteFilter === "ALL" ? "All Mines Selected" : `Filtered: ${activeSiteFilter}`;
-      document.getElementById("reset-site-btn").style.display = activeSiteFilter === "ALL" ? "none" : "inline-flex";
-
+      // Row 2: Mine Site Performance Scorecard (Auto-hide when tenant has only 1 site)
       const siteGrp = {};
       ASSETS.forEach(a => {
         if (!siteGrp[a.site]) siteGrp[a.site] = { total: 0, active: 0, burn: 0, ref: 0, fills: 0, hrs: 0, drains: 0, drift: 0 };
@@ -3270,6 +3318,29 @@
         g.drains += a.drain14dVol;
         if (a.isDrift) g.drift++;
       });
+      const siteKeys = Object.keys(siteGrp);
+      const isSmallFleet = hasLoadedLiveData && ASSETS.length > 0 && ASSETS.length <= 3;
+      const siteCardEl = document.getElementById("site-scorecard-card");
+      if (siteCardEl) siteCardEl.style.display = (hasLoadedLiveData && siteKeys.length <= 1) ? "none" : "";
+
+      // Auto-hide redundant Top-6 & Top-10 blocks for small fleets (<= 3 assets like Fortune Stones)
+      const top6El = document.getElementById("top6-card");
+      const trioEl = document.getElementById("overview-trio-grid");
+      const ftabTopEl = document.getElementById("ftab-top");
+      const ftabScEl = document.getElementById("ftab-scatter");
+      const trSiteBtn = document.getElementById("tr-btn-site");
+      if (top6El) top6El.style.display = isSmallFleet ? "none" : "";
+      if (trioEl) trioEl.classList.toggle("compact-2", isSmallFleet);
+      if (ftabTopEl) ftabTopEl.style.display = isSmallFleet ? "none" : "";
+      if (ftabScEl) ftabScEl.style.display = isSmallFleet ? "none" : "";
+      if (trSiteBtn) trSiteBtn.style.display = (hasLoadedLiveData && siteKeys.length <= 1) ? "none" : "";
+      if (isSmallFleet && (document.getElementById("fleet-pane-top").style.display !== "none" || document.getElementById("fleet-pane-scatter").style.display !== "none")) {
+        switchFleetTab("table", document.getElementById("ftab-table"));
+      }
+
+      const activeSiteFilter = document.getElementById("filter-site").value;
+      document.getElementById("site-filter-indicator").textContent = activeSiteFilter === "ALL" ? `All ${siteKeys.length} Sites` : `Filtered: ${activeSiteFilter}`;
+      document.getElementById("reset-site-btn").style.display = activeSiteFilter === "ALL" ? "none" : "inline-flex";
       const grandBurn = Object.values(siteGrp).reduce((s, g) => s + g.burn, 0) || 1;
       const siteRows = Object.entries(siteGrp).sort((a, b) => b[1].burn - a[1].burn);
       document.getElementById("site-scorecard-tbody").innerHTML = siteRows.map(([siteName, g]) => {

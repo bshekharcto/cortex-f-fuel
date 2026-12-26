@@ -251,6 +251,20 @@ async function initMapView() {
   }
 }
 
+async function focusMapAssetByIdOrName(assetId, assetName) {
+  await initMapView();
+  const nmKey = (assetName || "").trim().toUpperCase();
+  const found = (MAP_STATE.assets || []).find(
+    (a) => (assetId != null && a.id === assetId) || (nmKey && (a.name || "").trim().toUpperCase() === nmKey)
+  );
+  if (found) {
+    // Expand its site & class in the tree so it's visible and highlighted
+    MAP_STATE.collapsedSites.delete(found.site);
+    MAP_STATE.collapsedClasses.delete(`${found.site}||${found.assetClass}`);
+    await selectMapAsset(found.id, true);
+  }
+}
+
 function syncMapThemeBasemap() {
   if (!MAP_STATE.map || MAP_STATE.activeBase !== "map") return;
   setMapBasemap("map");
