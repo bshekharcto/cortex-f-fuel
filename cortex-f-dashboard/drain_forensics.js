@@ -482,9 +482,9 @@ function renderForensicCaseFile(data) {
         <div class="s">Status: ${f.statusDuring} · Max ${f.maxSpeedKph !== null ? f.maxSpeedKph.toFixed(1) + " km/h" : "—"}</div>
       </div>
       <div class="df-proof-box">
-        <div class="k">5. Exact Where &amp; Shift</div>
-        <div class="v mono" style="font-size:12.5px">${geo.hasGps ? `${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)}` : "No GPS"}</div>
-        <div class="s">${_dfEsc(inc.shiftLabel)}</div>
+        <div class="k">5. Location &amp; Shift</div>
+        <div class="v" style="font-size:13.5px" title="${_dfEsc((geo.geofenceName || inc.address || inc.site || "Unknown Location") + (geo.hasGps ? ` (${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)})` : ""))}">${_dfEsc(geo.geofenceName || inc.address || inc.site || (geo.hasGps ? "Outside Mapped Zone" : "No GPS"))}</div>
+        <div class="s" title="${_dfEsc(inc.shiftLabel)}">${_dfEsc(inc.shiftLabel)}${geo.hasGps ? ` · <span class="mono">${geo.lat.toFixed(4)}, ${geo.lon.toFixed(4)}</span>` : ""}</div>
       </div>
     </div>
 
@@ -1123,7 +1123,7 @@ function printDrainForensicReport() {
     <div class="box"><div class="k">Equipment &amp; Site</div><div class="v">${_dfEsc(inc.vehicle)}</div><div>${_dfEsc(inc.site)} · ${_dfEsc(inc.assetClass)}</div></div>
     <div class="box"><div class="k">Exact Time &amp; Shift (IST)</div><div class="v mono">${_dfEsc(inc.date)}</div><div class="mono">${_dfEsc(inc.startTime.slice(11))} → ${_dfEsc(inc.endTime.slice(11))} (${inc.shift})</div></div>
     <div class="box"><div class="k">Fuel Lost &amp; Financial Impact</div><div class="v" style="color:#DC2626">-${inc.volumeL.toFixed(1)} L (${_dfFmtInr(inc.volumeL)})</div><div>Rate: ${f.drainRateLhr.toFixed(0)} L/hr · ${_dfFmtDur(f.durationSec)}</div></div>
-    <div class="box"><div class="k">Exact GPS &amp; Geofence</div><div class="v mono" style="font-size:12px">${geo.hasGps ? `${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)}` : "No GPS"}</div><div>${geo.geofenceName ? _dfEsc(geo.geofenceName) : "Outside Mapped Geofence"}</div></div>
+    <div class="box"><div class="k">Location &amp; Coordinates</div><div class="v" style="font-size:12.5px">${_dfEsc(geo.geofenceName || inc.address || inc.site || "Outside Mapped Geofence")}</div><div class="mono" style="font-size:10.5px;color:#475569">${geo.hasGps ? `${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)}` : "No GPS"}</div></div>
   </div>
 
   <div class="verdict ${f.verdict === "LIKELY_SLOSH_OR_TILT" ? "slosh" : ""}">
