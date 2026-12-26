@@ -358,17 +358,17 @@
 <body>
   <div class="loading-overlay" id="tv-loading">
     <i data-lucide="loader-2" class="spin" style="width:28px;height:28px;color:#5B5CF6"></i>
-    <div>Loading Live WCL 3-Shift Telemetry...</div>
+    <div>Loading Live 3-Shift Telemetry...</div>
   </div>
 
   <div class="tv-shell">
     <!-- Top Broadcast Header -->
     <header class="tv-header">
       <div class="tv-brand">
-        <div class="tv-monogram">CF</div>
+        <div class="tv-monogram" id="tv-monogram">CF</div>
         <div>
           <div class="tv-title">Cortex-F <span style="color:var(--tv-faint);font-weight:400">|</span> Live Shift Monitor</div>
-          <div class="tv-attrib">POWERED BY COGNECTO · WESTERN COALFIELDS LIMITED (WCL)</div>
+          <div class="tv-attrib" id="tv-attrib">POWERED BY COGNECTO · LIVE FLEET TELEMETRY</div>
         </div>
       </div>
 
@@ -467,6 +467,18 @@
   </div>
 
   <script>
+    const TV_USER = localStorage.getItem("cortex_f_user") || "";
+    const TV_CLIENT = TV_USER.replace(/Admin$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").trim();
+    if (TV_CLIENT) {
+      const attrEl = document.getElementById("tv-attrib");
+      if (attrEl) attrEl.textContent = `POWERED BY COGNECTO · ${TV_CLIENT.toUpperCase()} LIVE TELEMETRY`;
+      const monoEl = document.getElementById("tv-monogram");
+      if (monoEl) {
+        monoEl.textContent = TV_CLIENT.length <= 3
+          ? TV_CLIENT.toUpperCase()
+          : TV_CLIENT.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("");
+      }
+    }
     let dieselRate = parseFloat(localStorage.getItem("cortex_f_diesel_rate") || "98.38") || 98.38;
     let tvTheme = localStorage.getItem("cortex_f_tv_theme") || "dark";
     let tvChart = null;

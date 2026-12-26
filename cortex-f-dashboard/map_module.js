@@ -288,7 +288,7 @@ function toggleMapLayer(name, btn) {
 // ----------------------------------------------------------------------------
 async function refreshMapFleet(autoPickTipper = false) {
   const statusEl = document.getElementById("map-live-status");
-  if (statusEl) statusEl.textContent = "Syncing live WCL GPS...";
+  if (statusEl) statusEl.textContent = "Syncing live GPS...";
   try {
     const res = await (window.cortexFetch || fetch)("/api/cortex/map-fleet");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -619,7 +619,7 @@ function renderMapGeofences() {
       const roleLbl = ZONE_ROLE_META[g.zoneRole]?.label || g.type || "Zone";
       const sizeTxt = g.shape === "circle" ? `r = ${Math.round(g.radiusM)}m` : `${g.areaHa || 0} ha`;
       shapeLayer.bindTooltip(
-        `<div style="font-size:11.5px"><strong>${g.name}</strong><br/>${roleLbl} · ${sizeTxt} ${isAuto ? "(Auto-detected)" : g.source === "custom" ? "(Custom)" : "(WCL Beta)"}</div>`,
+        `<div style="font-size:11.5px"><strong>${g.name}</strong><br/>${roleLbl} · ${sizeTxt} ${isAuto ? "(Auto-detected)" : g.source === "custom" ? "(Custom)" : "(Site Zone)"}</div>`,
         { sticky: true }
       );
       shapeLayer.addTo(ly);
@@ -1087,7 +1087,7 @@ function renderRefuelPinsOnMap(d) {
     });
     L.marker([rf.lat, rf.lon], { icon, zIndexOffset: 700 })
       .bindTooltip(
-        `<div style="font-size:11.5px"><strong>${rf.event}: ${rf.volumeL} L</strong><br/>${rf.timeIst}<br/><span style="opacity:.8">${rf.address || "WCL Mine"}</span></div>`,
+        `<div style="font-size:11.5px"><strong>${rf.event}: ${rf.volumeL} L</strong><br/>${rf.timeIst}<br/><span style="opacity:.8">${rf.address || (window.CORTEX_CLIENT_LABEL || "Site")}</span></div>`,
         { direction: "top" }
       )
       .addTo(ly);
@@ -1596,11 +1596,11 @@ function renderInsightsTab(d) {
           <div class="insight-rank" style="background:${rf.isDrain ? "#FDEDEC;color:#D85850" : "#EAF8EF;color:#43A566"}">⛽</div>
           <div style="flex:1;min-width:0">
             <div style="font-size:12px;font-weight:600;color:var(--cx-text)">${rf.event} · ${rf.timeIst}</div>
-            <div style="font-size:10.5px;color:var(--cx-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${rf.address || "WCL Mine Area"}</div>
+            <div style="font-size:10.5px;color:var(--cx-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${rf.address || (window.CORTEX_CLIENT_LABEL || "Site Area")}</div>
           </div>
           <div class="mono" style="font-size:12px;font-weight:700;color:${rf.isDrain ? "var(--cx-red)" : "var(--cx-green)"}">${rf.isDrain ? "-" : "+"}${rf.volumeL} L</div>
         </div>
-      `).join("") : `<div style="font-size:11.5px;color:var(--cx-text-muted);padding:8px 0">No refuel events for this asset in this shift. Recent WCL fleet refuels (${MAP_STATE.refuelOverview.length} in 48h):</div>` +
+      `).join("") : `<div style="font-size:11.5px;color:var(--cx-text-muted);padding:8px 0">No refuel events for this asset in this shift. Recent fleet refuels (${MAP_STATE.refuelOverview.length} in 48h):</div>` +
         MAP_STATE.refuelOverview.slice(0, 5).map((rf) => `
           <div class="insight-row" onclick="selectMapAsset(${rf.assetId}, true)">
             <div class="insight-rank" style="background:${rf.isDrain ? "#FDEDEC;color:#D85850" : "#EAF8EF;color:#43A566"}">⛽</div>
@@ -1634,9 +1634,9 @@ function renderGeofenceManager() {
             <span class="swatch-dot" style="background:${g.color || meta.color};width:10px;height:10px;flex-shrink:0"></span>
             <div style="flex:1;min-width:0">
               <div style="font-size:12px;font-weight:600;color:var(--cx-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.name}</div>
-              <div style="font-size:10.5px;color:var(--cx-text-muted)">${meta.label} · ${sizeTxt} · ${g.source === "custom" ? "Custom" : "Beta WCL"}</div>
+              <div style="font-size:10.5px;color:var(--cx-text-muted)">${meta.label} · ${sizeTxt} · ${g.source === "custom" ? "Custom" : "Beta Zone"}</div>
             </div>
-            ${g.source === "custom" ? `<button class="tree-zoom-btn" style="color:var(--cx-red)" onclick="event.stopPropagation();deleteCustomGeofence('${g.id}')" title="Delete custom geofence">✕</button>` : `<span class="badge badge-neutral" style="font-size:9.5px">WCL</span>`}
+            ${g.source === "custom" ? `<button class="tree-zoom-btn" style="color:var(--cx-red)" onclick="event.stopPropagation();deleteCustomGeofence('${g.id}')" title="Delete custom geofence">✕</button>` : `<span class="badge badge-neutral" style="font-size:9.5px">BETA</span>`}
           </div>`;
       }).join("")}
     </div>

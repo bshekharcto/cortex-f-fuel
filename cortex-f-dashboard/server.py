@@ -409,7 +409,7 @@ async def get_wcl_fuel(
         payload = {
             "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "dateRange": {"start": startDate, "end": endDate, "eventsStart": startDate},
-            "tenant": scope if scope != "default" else "WCL (Western Coalfields Limited)",
+            "tenant": scope if scope != "default" else "Cognecto Fleet",
             "source": "Live Cognecto Beta API (api.cognecto.com)",
             "assets": merged_assets,
             "refuelLog": refuel_log,
@@ -437,7 +437,7 @@ async def get_wcl_fuel(
         _cache_set(cache_key, payload)
         return payload
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Upstream WCL API error: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Upstream Cognecto API error: {exc}") from exc
 
 
 @app.get("/api/cortex/asset-curve")
@@ -1131,7 +1131,7 @@ async def get_tv_monitor(authorization: str | None = Header(default=None)):
                 urgency = "OK"
             refill_queue.append({
                 "name": nm,
-                "site": (meta.get("siteName") or "WCL").strip(),
+                "site": (meta.get("siteName") or "Site").strip(),
                 "assetClass": (meta.get("assetClassName") or "Equipment").strip(),
                 "currentL": round(curr_l, 1),
                 "maxL": round(max(max_l, curr_l), 1),
@@ -2620,7 +2620,7 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
                         "corridorMeters": sep_m,
                         "loadHub": {"name": l0["name"], "center": l0.get("center"), "radiusM": l0.get("radiusM") or 160.0},
                         "dumpHub": {"name": d0["name"], "center": d0.get("center"), "radiusM": d0.get("radiusM") or 160.0},
-                        "headline": f"AI Matched {len(gf_trips)} Haul Trip{'s' if len(gf_trips) != 1 else ''} via WCL Geofences ({l0['name']} → {d0['name']})",
+                        "headline": f"AI Matched {len(gf_trips)} Haul Trip{'s' if len(gf_trips) != 1 else ''} via Site Geofences ({l0['name']} → {d0['name']})",
                         "reasoning": "Matched site mining/dump geofences; confirm to save into your AI Trip Repository.",
                     })
                 else:
@@ -2807,7 +2807,7 @@ async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | 
         saved = {
             "id": f"pat_{uuid.uuid4().hex[:8]}",
             "siteId": body.get("siteId"),
-            "siteName": (body.get("siteName") or "WCL").strip(),
+            "siteName": (body.get("siteName") or "Site").strip(),
             "assetName": (body.get("assetName") or "").strip(),
             "loadName": load_name,
             "dumpName": dump_name,

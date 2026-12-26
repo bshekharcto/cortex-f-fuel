@@ -1253,8 +1253,8 @@
       </button>
 
       <div class="sidebar-brand" id="sidebar-brand">
-        <div class="brand-emblem" id="sidebar-brand-emblem">WCL</div>
-        <div class="brand-name" id="sidebar-brand-name">WCL</div>
+        <div class="brand-emblem" id="sidebar-brand-emblem">CF</div>
+        <div class="brand-name" id="sidebar-brand-name">Cortex-F</div>
       </div>
 
       <nav class="sidebar-nav">
@@ -1288,9 +1288,9 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="user-avatar" id="sidebar-user-avatar">WCL</div>
+        <div class="user-avatar" id="sidebar-user-avatar">CF</div>
         <div class="user-meta">
-          <div class="user-name" id="sidebar-user-name">WCLAdmin</div>
+          <div class="user-name" id="sidebar-user-name">User</div>
           <div class="user-role" id="sidebar-user-role">Root</div>
         </div>
         <button class="sidebar-icon-btn" title="Sign out / Logout" aria-label="Sign out" onclick="signOutCortex()">
@@ -1309,11 +1309,11 @@
             <span class="sep">|</span>
             <span id="header-page-name">Fuel Analytics</span>
           </div>
-          <div class="header-attrib">POWERED BY COGNECTO · <span id="header-window">WCL LIVE API</span></div>
+          <div class="header-attrib">POWERED BY COGNECTO · <span id="header-window">LIVE API</span></div>
         </div>
 
         <div class="header-right">
-          <span class="env-pill"><span class="dot"></span>100% LIVE WCL API</span>
+          <span class="env-pill"><span class="dot"></span>100% LIVE API</span>
 
           <div class="seg-control" title="Keep Liters + INR side-by-side or put ₹ INR as primary headline">
             <button class="seg-btn active" id="unit-both" onclick="setKpiUnit('both', this)">L + ₹</button>
@@ -1726,7 +1726,7 @@
             <div class="noc-rail">
               <div class="noc-rail-head">
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                  <span style="font-size:12.5px;font-weight:600;color:var(--cx-text)">WCL Sensor Directory</span>
+                  <span style="font-size:12.5px;font-weight:600;color:var(--cx-text)" id="noc-dir-title">Sensor Directory</span>
                   <span class="badge badge-indigo" id="noc-count-pill">75</span>
                 </div>
                 <input type="text" class="cx-input" id="noc-search" placeholder="Search asset, IMEI, site..." oninput="renderNocRail()" style="width:100%" />
@@ -2027,7 +2027,7 @@
             <div class="map-pane">
               <div class="map-pane-head">
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                  <span style="font-size:12.5px;font-weight:700;color:var(--cx-text-strong)">WCL Asset Tree</span>
+                  <span style="font-size:12.5px;font-weight:700;color:var(--cx-text-strong)" id="map-tree-title">Asset Tree</span>
                   <span id="map-live-status" style="font-size:10px;color:var(--cx-text-muted)" class="mono">Ready</span>
                 </div>
                 <div class="map-mini-kpis">
@@ -2045,7 +2045,7 @@
                 </div>
               </div>
               <div class="map-tree-scroll" id="map-asset-tree">
-                <div style="padding:20px;text-align:center;color:var(--cx-text-muted);font-size:12px">Loading WCL Asset Tree...</div>
+                <div style="padding:20px;text-align:center;color:var(--cx-text-muted);font-size:12px">Loading Asset Tree...</div>
               </div>
             </div>
 
@@ -2077,7 +2077,7 @@
                   <button class="map-pill-btn active" onclick="toggleMapLayer('refuels', this)" title="Toggle refuel points">Refuels</button>
                 </div>
                 <div class="map-float-card">
-                  <button class="map-pill-btn" onclick="fitFleetBounds()" title="Fit all visible WCL assets">Fit</button>
+                  <button class="map-pill-btn" onclick="fitFleetBounds()" title="Fit all visible assets">Fit</button>
                   <button class="map-pill-btn" onclick="refreshMapFleet(false)" title="Refresh live GPS">↻</button>
                 </div>
               </div>
@@ -2298,8 +2298,15 @@
         return "";
       }
     })();
-    const CORTEX_USER = localStorage.getItem("cortex_f_user") || "WCLAdmin";
+    const CORTEX_USER = localStorage.getItem("cortex_f_user") || "User";
     const IS_WCL_USER = CORTEX_USER.toLowerCase().includes("wcl");
+    const CLIENT_LABEL = CORTEX_USER.replace(/Admin$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").trim() || CORTEX_USER;
+    const CLIENT_TAG = CLIENT_LABEL.toUpperCase();
+    const CLIENT_CODE = CLIENT_LABEL.length <= 4
+      ? CLIENT_LABEL.toUpperCase()
+      : CLIENT_LABEL.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("");
+    window.CORTEX_CLIENT_LABEL = CLIENT_LABEL;
+    window.CORTEX_CLIENT_TAG = CLIENT_TAG;
 
     function signOutCortex() {
       try {
@@ -2943,7 +2950,7 @@
       const prevClass = preserveVals ? document.getElementById("filter-class").value : "ALL";
       const sites = [...new Set(ASSETS.map(a => a.site))].sort();
       const classes = [...new Set(ASSETS.map(a => a.assetClass))].sort();
-      document.getElementById("filter-site").innerHTML = `<option value="ALL">All WCL Sites (${sites.length})</option>` + sites.map(s => `<option value="${s}">${s}</option>`).join("");
+      document.getElementById("filter-site").innerHTML = `<option value="ALL">All ${CLIENT_LABEL} Sites (${sites.length})</option>` + sites.map(s => `<option value="${s}">${s}</option>`).join("");
       document.getElementById("filter-class").innerHTML = `<option value="ALL">All Classes (${classes.length})</option>` + classes.map(c => `<option value="${c}">${c}</option>`).join("");
       if (preserveVals) {
         if (sites.includes(prevSite)) document.getElementById("filter-site").value = prevSite;
@@ -2956,7 +2963,9 @@
         document.getElementById("date-end").value = RAW.dateRange.end;
         const drpLbl = document.getElementById("drp-label");
         if (drpLbl) drpLbl.textContent = fmtPrettyRange(RAW.dateRange.start, RAW.dateRange.end, activeDaysCount);
-        document.getElementById("header-window").textContent = `WCL LIVE API · ${RAW.dateRange.start} → ${RAW.dateRange.end} (${activeDaysCount}D)`;
+        document.getElementById("header-window").textContent = `${CLIENT_TAG} LIVE API · ${RAW.dateRange.start} → ${RAW.dateRange.end} (${activeDaysCount}D)`;
+      } else {
+        document.getElementById("header-window").textContent = `${CLIENT_TAG} LIVE API`;
       }
     }
 
@@ -3386,7 +3395,7 @@
                 <span class="badge badge-${isD ? 'negative' : 'positive'}">${isD ? 'DRAIN -' : 'REFUEL +'}${Number(e.volume || 0).toFixed(1)} L</span>
                 <span>${e.vehicle}</span>
               </div>
-              <div class="feed-sub">${e.startTime} · ${e.address || 'WCL Mine Site'}</div>
+              <div class="feed-sub">${e.startTime} · ${e.address || `${CLIENT_LABEL} Site`}</div>
             </div>
             <span class="trust-link">→</span>
           </div>`;
@@ -5137,21 +5146,21 @@
     document.addEventListener("DOMContentLoaded", () => {
       Chart.defaults.font.family = "'Inter', sans-serif";
       // Populate Cortex-W-style client brand & bottom user profile from signed-in account
-      const clientLabel = CORTEX_USER.replace(/Admin$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").trim() || CORTEX_USER;
-      const clientCode = clientLabel.length <= 4
-        ? clientLabel.toUpperCase()
-        : clientLabel.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("");
       const bNameEl = document.getElementById("sidebar-brand-name");
       const bEmbEl = document.getElementById("sidebar-brand-emblem");
       const uNameEl = document.getElementById("sidebar-user-name");
       const uAvEl = document.getElementById("sidebar-user-avatar");
-      if (bNameEl) bNameEl.textContent = clientLabel;
-      if (bEmbEl) bEmbEl.textContent = clientCode;
+      const nocDirEl = document.getElementById("noc-dir-title");
+      const mapTreeEl = document.getElementById("map-tree-title");
+      if (bNameEl) bNameEl.textContent = CLIENT_LABEL;
+      if (bEmbEl) bEmbEl.textContent = CLIENT_CODE;
       if (uNameEl) uNameEl.textContent = CORTEX_USER;
-      if (uAvEl) uAvEl.textContent = clientCode;
+      if (uAvEl) uAvEl.textContent = CLIENT_CODE;
+      if (nocDirEl) nocDirEl.textContent = `${CLIENT_LABEL} Sensor Directory`;
+      if (mapTreeEl) mapTreeEl.textContent = `${CLIENT_LABEL} Asset Tree`;
       const envPill = document.querySelector(".env-pill");
-      if (envPill && !IS_WCL_USER) {
-        envPill.innerHTML = `<span class="dot"></span>100% LIVE · ${CORTEX_USER}`;
+      if (envPill) {
+        envPill.innerHTML = `<span class="dot"></span>100% LIVE · ${CLIENT_TAG}`;
       }
 
       const rateEl = document.getElementById("diesel-rate");
