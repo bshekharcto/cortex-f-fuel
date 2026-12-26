@@ -454,13 +454,21 @@ async def get_asset_curve(
         return cached
 
     try:
+        # Cognecto /omnicomm/chartData interprets startDateTime in UTC (+5:30 shift to IST),
+        # so subtract 5h30m on the request while strictly clipping results to [startDate 00:00:00, endDate 23:59:59] IST.
+        try:
+            q_start_dt = datetime.strptime(f"{startDate} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
+            q_start_str = q_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            q_start_str = f"{startDate} 00:00:00"
+
         res = await client.request(
             "POST",
             "/omnicomm/chartData",
             json_body={
                 "parameter": "Fuel Tank (in ltr)",
                 "status": "Normal",
-                "startDateTime": f"{startDate} 00:00:00",
+                "startDateTime": q_start_str,
                 "endDateTime": f"{endDate} 23:59:59",
                 "assetIds": [assetId],
             },
@@ -568,6 +576,8 @@ async def get_raw_packets(
                     merged.extend(r)
             return merged
 
+        q_start_str = (datetime(d0.year, d0.month, d0.day, 0, 0, 0) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+
         chart_res, gps_raw = await asyncio.gather(
             client.request(
                 "POST",
@@ -575,7 +585,7 @@ async def get_raw_packets(
                 json_body={
                     "parameter": "Fuel Tank (in ltr)",
                     "status": "Normal",
-                    "startDateTime": f"{startDate} 00:00:00",
+                    "startDateTime": q_start_str,
                     "endDateTime": f"{endDate} 23:59:59",
                     "assetIds": [assetId],
                 },

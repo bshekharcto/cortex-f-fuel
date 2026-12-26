@@ -1986,17 +1986,18 @@
                       <button class="noc-mini-pill" id="fc-df-ign" onclick="setFcDataFilter('ign', this)">Ignition ON/OFF Transitions</button>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px">
+                      <button class="btn btn-secondary" id="fc-data-sort-btn" onclick="toggleFcDataSort()" style="padding:4px 9px;font-size:11.5px">Newest ↓</button>
                       <button class="rfp-sensor-btn" onclick="const pt=document.getElementById('ntab-packets'); if(pt){switchNocDataTab('packets', pt); pt.scrollIntoView({behavior:'smooth',block:'center'});}">Full Packet Inspector ↑</button>
                       <button class="btn btn-secondary" style="padding:4px 10px;font-size:11.5px" onclick="downloadAssetCurveCsv()">
                         <i data-lucide="download" style="width:13px;height:13px"></i> Export CSV
                       </button>
                     </div>
                   </div>
-                  <div class="table-wrap" style="max-height:275px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:8px">
+                  <div class="table-wrap" style="max-height:310px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:8px">
                     <table class="cx-table compact">
                       <thead>
                         <tr>
-                          <th>Timestamp</th>
+                          <th>Timestamp (IST)</th>
                           <th class="num">Fuel Level (L)</th>
                           <th class="num">Delta (Δ L)</th>
                           <th>Ignition State</th>
@@ -2006,6 +2007,7 @@
                       <tbody id="fc-data-tbody"></tbody>
                     </table>
                   </div>
+                  <div class="pkt-pager" id="fc-data-pager"></div>
                 </div>
 
                 <!-- Footer Callout -->
@@ -4625,6 +4627,8 @@
     let fcShowIgnOn = true;
     let fcShowIgnOff = true;
     let fcDataFilter = "all";
+    let fcDataPage = 1;
+    let fcDataSortDesc = true;
     const _curveInFlight = new Set();
 
     async function ensureLiveAssetCurve(a) {
@@ -4718,8 +4722,22 @@
 
     function setFcDataFilter(f, btn) {
       fcDataFilter = f;
+      fcDataPage = 1;
       btn.parentElement.querySelectorAll(".noc-mini-pill").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
+      renderFcDataTable(ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0]);
+    }
+
+    function toggleFcDataSort() {
+      fcDataSortDesc = !fcDataSortDesc;
+      fcDataPage = 1;
+      const b = document.getElementById("fc-data-sort-btn");
+      if (b) b.textContent = fcDataSortDesc ? "Newest ↓" : "Oldest ↑";
+      renderFcDataTable(ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0]);
+    }
+
+    function setFcDataPage(p) {
+      fcDataPage = Math.max(1, p);
       renderFcDataTable(ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0]);
     }
 
@@ -4928,6 +4946,7 @@
 
     function renderFcDataTable(a) {
       const tbody = document.getElementById("fc-data-tbody");
+      const pager = document.getElementById("fc-data-pager");
       const rawData = getCachedRawPackets(a);
       // Prefer full un-downsampled raw packets when available; trigger live load in background if not yet cached
       if (!rawData && a && a.id) {
@@ -4942,8 +4961,13 @@
           if (fcDataFilter === "jumps" && Math.abs(p.deltaL || 0) < 15) return false;
           return true;
         });
-        rows = [...rows].reverse();
-        tbody.innerHTML = rows.slice(0, 500).map(r => `
+        if (fcDataSortDesc) rows = [...rows].reverse();
+        const totalPages = Math.max(1, Math.ceil(rows.length / PKT_PAGE_SIZE));
+        if (fcDataPage > totalPages) fcDataPage = totalPages;
+        const startIdx = (fcDataPage - 1) * PKT_PAGE_SIZE;
+        const slice = rows.slice(startIdx, startIdx + PKT_PAGE_SIZE);
+
+        tbody.innerHTML = slice.map(r => `
           <tr>
             <td class="mono">${r.ts}</td>
             <td class="num" style="font-weight:600">${r.fuelL.toFixed(2)} L</td>
@@ -4952,10 +4976,23 @@
             <td>${pktTagBadge(r)}</td>
           </tr>
         `).join("") || `<tr><td colspan="5" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No raw records match this filter.</td></tr>`;
+
+        if (pager) {
+          const sFrom = rows.length ? startIdx + 1 : 0;
+          const sTo = Math.min(rows.length, startIdx + slice.length);
+          pager.innerHTML = `
+            <span>Showing <strong class="mono">${sFrom}–${sTo}</strong> of <strong class="mono">${rows.length.toLocaleString()}</strong> un-downsampled records (${rawData.summary.firstTs || "—"} → ${rawData.summary.lastTs || "—"})</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="btn btn-secondary" style="padding:3px 9px;font-size:11px" ${fcDataPage <= 1 ? "disabled" : ""} onclick="setFcDataPage(${fcDataPage - 1})">← Prev</button>
+              <span class="mono">Page ${fcDataPage} / ${totalPages}</span>
+              <button class="btn btn-secondary" style="padding:3px 9px;font-size:11px" ${fcDataPage >= totalPages ? "disabled" : ""} onclick="setFcDataPage(${fcDataPage + 1})">Next →</button>
+            </div>`;
+        }
         return;
       }
 
       const { pts, ign } = getAssetCurveSeries(a);
+      if (pager) pager.innerHTML = "";
       if (!pts.length && !ign.length) {
         tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--cx-text-muted)">No continuous ${getRangeLong()} LLS packets recorded for this equipment.</td></tr>`;
         return;
