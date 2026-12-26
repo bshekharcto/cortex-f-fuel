@@ -34,9 +34,27 @@ class CognectoClient:
 
         self._cached_token: Optional[str] = os.getenv("COGNECTO_TOKEN", "").strip() or None
         self._token_exp: float = 0.0
+        self._http: Optional[httpx.AsyncClient] = None
         if self._cached_token:
             payload = decode_jwt_payload(self._cached_token)
             self._token_exp = float(payload.get("exp", 0))
+
+    def _get_http(self) -> httpx.AsyncClient:
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(
+                timeout=self.timeout,
+                limits=httpx.Limits(
+                    max_connections=40,
+                    max_keepalive_connections=20,
+                    keepalive_expiry=30.0,
+                ),
+            )
+        return self._http
+
+    async def aclose(self) -> None:
+        if self._http is not None and not self._http.is_closed:
+            await self._http.aclose()
+        self._http = None
 
     @property
     def auth_configured(self) -> str:
@@ -49,15 +67,15 @@ class CognectoClient:
     async def login(self, username: str, password: str, cache: bool = True) -> dict[str, Any]:
         """Authenticate against POST /api/auth/login and return token + decoded claims."""
         url = f"{self.base_url}/auth/login"
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                res = await client.post(
-                    url,
-                    json={"username": username, "password": password},
-                    headers={"Content-Type": "application/json", "Accept": "application/json"},
-                )
-            except httpx.RequestError as exc:
-                raise HTTPException(status_code=502, detail=f"Upstream login unreachable: {exc}") from exc
+        http = self._get_http()
+        try:
+            res = await http.post(
+                url,
+                json={"username": username, "password": password},
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+            )
+        except httpx.RequestError as exc:
+            raise HTTPException(status_code=502, detail=f"Upstream login unreachable: {exc}") from exc
 
         if res.status_code != 200:
             detail = self._parse_response(res)
@@ -133,14 +151,14 @@ class CognectoClient:
         # Strip None query params
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            res = await self._send(client, method, url, auth_header, clean_params, json_body)
+        http = self._get_http()
+        res = await self._send(http, method, url, auth_header, clean_params, json_body)
 
-            # Retry once with a fresh login if using server-side .env credentials
-            if res.status_code == 401 and not incoming_auth and self.username and self.password:
-                self._cached_token = None
-                auth_header = await self._resolve_token(None)
-                res = await self._send(client, method, url, auth_header, clean_params, json_body)
+        # Retry once with a fresh login if using server-side .env credentials
+        if res.status_code == 401 and not incoming_auth and self.username and self.password:
+            self._cached_token = None
+            auth_header = await self._resolve_token(None)
+            res = await self._send(http, method, url, auth_header, clean_params, json_body)
 
         parsed = self._parse_response(res)
         if res.status_code >= 400:
@@ -176,6 +194,3 @@ class CognectoClient:
             raise HTTPException(status_code=504, detail=f"Upstream request timed out: {url}") from exc
         except httpx.RequestError as exc:
             raise HTTPException(status_code=502, detail=f"Upstream request failed: {exc}") from exc
-
-
-cognecto = CognectoClient()

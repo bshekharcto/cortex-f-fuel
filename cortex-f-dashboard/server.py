@@ -2,50 +2,95 @@
 import asyncio
 import csv
 import json
+import logging
 import math
 import os
 import sys
 import time
 import uuid
 from bisect import bisect_left
-from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Body, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DASH_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT_DIR))
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+if str(DASH_DIR) not in sys.path:
+    sys.path.insert(0, str(DASH_DIR))
 
 from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
-
-app = FastAPI(title="Cortex-F | Fuel & Fleet Intelligence API")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+from core.auth import AuthContext, require_auth  # noqa: E402
+from core.cache import BoundedTTLCache  # noqa: E402
+from core.schemas import (  # noqa: E402
+    GeofenceCreate,
+    LoginRequest,
+    MapTripsRequest,
+    PatternFeedbackRequest,
+    TripFeedbackRequest,
+    validate_date_window,
 )
+from core.storage import TenantGeofenceStore, TenantTripRepoStore  # noqa: E402
+
+logger = logging.getLogger("cortex_f")
 
 client = CognectoClient()
 
-# Simple in-memory TTL cache (10 minutes) so switching back to a range is instant
-_CACHE: dict[str, tuple[float, dict]] = {}
-CACHE_TTL_SEC = 600
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        await client.aclose()
+
+
+app = FastAPI(title="Cortex-F | Fuel & Fleet Intelligence API", lifespan=_lifespan)
+
+# Env-configurable CORS (avoids wildcard '*' in production while keeping local dev frictionless)
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "").strip()
+_allowed_origins = (
+    [o.strip() for o in _raw_origins.split(",") if o.strip()]
+    if _raw_origins
+    else ["http://127.0.0.1:8099", "http://localhost:8099"]
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
+)
+# Compress large JSON telemetry payloads (~80-88% wire size reduction)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def _timing_middleware(request: Request, call_next):
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    response.headers["X-Response-Time-Ms"] = str(elapsed_ms)
+    if request.url.path.startswith("/api/cortex/"):
+        logger.info("%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+    return response
+
+
+# Bounded LRU+TTL cache (128 entries max) with concurrent in-flight request coalescing
+_CACHE = BoundedTTLCache(max_entries=128, default_ttl=600.0)
 
 
 def _cache_get(key: str):
-    item = _CACHE.get(key)
-    if item and (time.time() - item[0]) < CACHE_TTL_SEC:
-        return item[1]
-    return None
+    return _CACHE.get(key)
 
 
-def _cache_set(key: str, val: dict):
-    _CACHE[key] = (time.time(), val)
+def _cache_set(key: str, val: dict, ttl: float | None = None):
+    _CACHE.set(key, val, ttl=ttl)
 
 
 def _load_csv_map(filename: str, key_col: str) -> dict[str, dict]:
@@ -111,44 +156,36 @@ def _auth_scope(authorization: str | None) -> str:
 
 
 @app.post("/api/cortex/auth/login")
-async def cortex_login(body: dict = Body(...)):
+async def cortex_login(body: LoginRequest):
     """Authenticate any Cognecto Beta user (WCLAdmin, FortuneStonesAdmin, etc.) against api.cognecto.com."""
-    username = str(body.get("username") or "").strip()
-    password = str(body.get("password") or "")
-    if not username or not password:
-        raise HTTPException(status_code=400, detail="Username and password are required")
-    return await client.login(username, password, cache=False)
+    return await client.login(body.username, body.password, cache=False)
 
 
 async def _get_omnicomm_assets(authorization: str | None = None, force_refresh: bool = False) -> list[dict]:
     scope = _auth_scope(authorization)
     ck = f"omnicomm_assets:{scope}"
-    if not force_refresh:
-        cached = _cache_get(ck)
-        if cached is not None:
-            return cached["items"]
-    assets = await client.request("GET", "/omnicomm/omnicomm-asset", incoming_auth=authorization)
-    if not isinstance(assets, list):
-        assets = []
-    _cache_set(ck, {"items": assets})
-    return assets
+
+    async def _load():
+        assets = await client.request("GET", "/omnicomm/omnicomm-asset", incoming_auth=authorization)
+        return {"items": assets if isinstance(assets, list) else []}
+
+    res, _ = await _CACHE.coalesce(ck, _load, ttl=600.0, refresh=force_refresh)
+    return res["items"]
 
 
 @app.get("/api/cortex/wcl-fuel")
 async def get_wcl_fuel(
-    startDate: str = Query(..., description="YYYY-MM-DD"),
-    endDate: str = Query(..., description="YYYY-MM-DD"),
+    startDate: date = Query(..., description="YYYY-MM-DD"),
+    endDate: date = Query(..., description="YYYY-MM-DD"),
     refresh: bool = Query(default=False, description="Bypass 60s cache and fetch fresh upstream data"),
-    authorization: str | None = Header(default=None),
+    auth: AuthContext = Depends(require_auth),
 ):
-    scope = _auth_scope(authorization)
-    cache_key = f"wcl_fuel:{scope}:{startDate}:{endDate}"
-    if not refresh:
-        item = _CACHE.get(cache_key)
-        if item and (time.time() - item[0]) < 60:
-            return {**item[1], "fromCache": True}
+    start_s, end_s = validate_date_window(startDate, endDate)
+    scope = auth.tenant
+    authorization = auth.authorization
+    cache_key = f"wcl_fuel:{scope}:{start_s}:{end_s}"
 
-    try:
+    async def _compute():
         assets = await _get_omnicomm_assets(authorization, force_refresh=refresh)
         asset_ids = [a["id"] for a in assets if a.get("id")]
 
@@ -160,7 +197,7 @@ async def get_wcl_fuel(
                     client.request(
                         "POST",
                         "/omnicomm/fuel-mileage-chart",
-                        json_body={"startDate": startDate, "endDate": endDate, "assetIds": ch},
+                        json_body={"startDate": start_s, "endDate": end_s, "assetIds": ch},
                         incoming_auth=authorization,
                     )
                     for ch in chunks
@@ -168,6 +205,8 @@ async def get_wcl_fuel(
                 return_exceptions=True,
             )
             for r in results:
+                if isinstance(r, HTTPException) and r.status_code == 401:
+                    raise r
                 if isinstance(r, list):
                     rows.extend(r)
             return rows
@@ -176,30 +215,44 @@ async def get_wcl_fuel(
             client.request(
                 "POST",
                 "/omnicomm/dashboard-summary",
-                json_body={"startDate": startDate, "endDate": endDate, "assetIds": asset_ids},
+                json_body={"startDate": start_s, "endDate": end_s, "assetIds": asset_ids},
                 incoming_auth=authorization,
             ),
             client.request(
                 "POST",
                 "/omnicomm/daily-consumption-breakdown",
-                json_body={"startDate": startDate, "endDate": endDate, "assetIds": asset_ids, "view": "DAILY"},
+                json_body={"startDate": start_s, "endDate": end_s, "assetIds": asset_ids, "view": "DAILY"},
                 incoming_auth=authorization,
             ),
             fetch_mileage(),
             client.request(
                 "GET",
                 "/omnicomm/fuel-events",
-                params={"startDate": startDate, "endDate": endDate},
+                params={"startDate": start_s, "endDate": end_s},
                 incoming_auth=authorization,
             ),
             client.request(
                 "POST",
                 "/omnicomm/fuel-consumption-report",
-                json_body={"startDate": startDate, "endDate": endDate},
+                json_body={"startDate": start_s, "endDate": end_s},
                 incoming_auth=authorization,
             ),
             return_exceptions=True,
         )
+
+        # Propagate 401 immediately; record other partial sub-call failures as warnings (and skip caching)
+        warnings: list[str] = []
+        for label, res_obj in (
+            ("dashboard-summary", summary_res),
+            ("daily-consumption-breakdown", daily_res),
+            ("fuel-mileage-chart", mileage_res),
+            ("fuel-events", events_res),
+            ("fuel-consumption-report", report_res),
+        ):
+            if isinstance(res_obj, HTTPException) and res_obj.status_code == 401:
+                raise res_obj
+            if isinstance(res_obj, Exception):
+                warnings.append(f"{label} unavailable")
 
         summary_rows = summary_res if isinstance(summary_res, list) else []
         daily_rows = daily_res if isinstance(daily_res, list) else []
@@ -207,10 +260,10 @@ async def get_wcl_fuel(
         fuel_events_raw = events_res if isinstance(events_res, list) else []
         consumption_report_raw = report_res if isinstance(report_res, dict) else {}
 
-        # Strictly enforce [startDate, endDate] across every series so 1D stays 1 day and 7D stays 7 days
+        # Strictly enforce [start_s, end_s] across every series so 1D stays 1 day and 7D stays 7 days
         def _in_range_date(d_str: str) -> bool:
             s = (d_str or "").strip()[:10]
-            return len(s) == 10 and startDate <= s <= endDate
+            return len(s) == 10 and start_s <= s <= end_s
 
         mileage_rows = []
         for mr in mileage_rows_raw:
@@ -256,8 +309,12 @@ async def get_wcl_fuel(
             nm = (a.get("name") or "").strip()
             k = nm.upper()
             s = sum_by_name.get(nm, {})
-            cm = CUTOFF_MAP.get(k, {})
-            r10, r7v, r7s, r365 = M10.get(k, {}), M7V.get(k, {}), M7S.get(k, {}), M365.get(k, {})
+            # Only enrich with WCL static cutoff/audit CSVs when signed in as a WCL tenant!
+            cm = CUTOFF_MAP.get(k, {}) if auth.is_wcl else {}
+            r10 = M10.get(k, {}) if auth.is_wcl else {}
+            r7v = M7V.get(k, {}) if auth.is_wcl else {}
+            r7s = M7S.get(k, {}) if auth.is_wcl else {}
+            r365 = M365.get(k, {}) if auth.is_wcl else {}
             merged_assets.append({
                 "id": a.get("id"),
                 "name": nm,
@@ -364,7 +421,7 @@ async def get_wcl_fuel(
                 "endTime": en_s or st_s,
                 "timeClock": ts_primary[11:16] if len(ts_primary) >= 16 else "—",
                 "endClock": en_s[11:16] if len(en_s) >= 16 else "",
-                "date": ts_primary[:10] if len(ts_primary) >= 10 else startDate,
+                "date": ts_primary[:10] if len(ts_primary) >= 10 else start_s,
                 "shift": sid,
                 "durationMin": dur_min,
                 "volumeL": vol,
@@ -406,9 +463,9 @@ async def get_wcl_fuel(
             ],
         }
 
-        payload = {
+        return {
             "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            "dateRange": {"start": startDate, "end": endDate, "eventsStart": startDate},
+            "dateRange": {"start": start_s, "end": end_s, "eventsStart": start_s},
             "tenant": scope if scope != "default" else "Cognecto Fleet",
             "source": "Live Cognecto Beta API (api.cognecto.com)",
             "assets": merged_assets,
@@ -432,35 +489,40 @@ async def get_wcl_fuel(
             "fuelEvents": fuel_events,
             "consumptionReport": consumption_report,
             "chartSeries": {},
+            "warnings": warnings,
             "fromCache": False,
         }
-        _cache_set(cache_key, payload)
-        return payload
+
+    try:
+        payload, from_cache = await _CACHE.coalesce(
+            cache_key,
+            _compute,
+            ttl=60.0,
+            refresh=refresh,
+            should_cache=lambda p: not p.get("warnings"),
+        )
+        return {**payload, "fromCache": from_cache}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Upstream Cognecto API error: {exc}") from exc
 
 
 @app.get("/api/cortex/asset-curve")
 async def get_asset_curve(
-    assetId: int = Query(...),
-    startDate: str = Query(...),
-    endDate: str = Query(...),
-    authorization: str | None = Header(default=None),
+    assetId: int = Query(..., gt=0),
+    startDate: date = Query(...),
+    endDate: date = Query(...),
+    auth: AuthContext = Depends(require_auth),
 ):
-    scope = _auth_scope(authorization)
-    cache_key = f"curve:{scope}:{assetId}:{startDate}:{endDate}"
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
+    start_s, end_s = validate_date_window(startDate, endDate)
+    scope = auth.tenant
+    authorization = auth.authorization
+    cache_key = f"curve:{scope}:{assetId}:{start_s}:{end_s}"
 
-    try:
-        # Cognecto /omnicomm/chartData interprets startDateTime in UTC (+5:30 shift to IST),
-        # so subtract 5h30m on the request while strictly clipping results to [startDate 00:00:00, endDate 23:59:59] IST.
-        try:
-            q_start_dt = datetime.strptime(f"{startDate} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
-            q_start_str = q_start_dt.strftime("%Y-%m-%d %H:%M:%S")
-        except Exception:
-            q_start_str = f"{startDate} 00:00:00"
+    async def _compute():
+        q_start_dt = datetime.strptime(f"{start_s} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
+        q_start_str = q_start_dt.strftime("%Y-%m-%d %H:%M:%S")
 
         res = await client.request(
             "POST",
@@ -469,7 +531,7 @@ async def get_asset_curve(
                 "parameter": "Fuel Tank (in ltr)",
                 "status": "Normal",
                 "startDateTime": q_start_str,
-                "endDateTime": f"{endDate} 23:59:59",
+                "endDateTime": f"{end_s} 23:59:59",
                 "assetIds": [assetId],
             },
             incoming_auth=authorization,
@@ -478,19 +540,13 @@ async def get_asset_curve(
         if isinstance(res, dict) and res:
             entry = res if "canData" in res else next(iter(res.values()))
         if not isinstance(entry, dict) or not entry.get("canData"):
-            out = {"canData": [], "ignitionTransitions": [], "rawPointCount": 0}
-            _cache_set(cache_key, out)
-            return out
+            return {"canData": [], "ignitionTransitions": [], "rawPointCount": 0, "startDate": start_s, "endDate": end_s}
 
         raw_can_in = entry.get("canData") or []
         raw_ign_in = entry.get("ignitionData") or []
 
-        # Sort chronologically ascending & strictly clip to [startDate 00:00:00, endDate 23:59:59]
-        try:
-            win_start_ms = int(datetime.strptime(f"{startDate} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
-            win_end_ms = int(datetime.strptime(f"{endDate} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
-        except Exception:
-            win_start_ms, win_end_ms = 0, 10**16
+        win_start_ms = int(datetime.strptime(f"{start_s} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        win_end_ms = int(datetime.strptime(f"{end_s} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
 
         raw_can = sorted(
             [p for p in raw_can_in if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms],
@@ -508,7 +564,7 @@ async def get_asset_curve(
             ign_tr_out = ign_tr
 
         vals = [float(p[1]) for p in raw_can] if raw_can else []
-        out = {
+        return {
             "canData": smart_downsample(raw_can, max_pts=240),
             "ignitionTransitions": ign_tr_out,
             "minValue": round(min(vals), 2) if vals else entry.get("minValue"),
@@ -518,39 +574,37 @@ async def get_asset_curve(
             "updatedDate": entry.get("updatedDate"),
             "rawPointCount": len(raw_can),
             "rawIgnCount": len(ign_tr),
-            "startDate": startDate,
-            "endDate": endDate,
+            "startDate": start_s,
+            "endDate": end_s,
         }
-        _cache_set(cache_key, out)
+
+    try:
+        out, _ = await _CACHE.coalesce(cache_key, _compute, ttl=600.0)
         return out
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"chartData error: {exc}") from exc
 
 
 @app.get("/api/cortex/raw-packets")
 async def get_raw_packets(
-    assetId: int = Query(...),
-    startDate: str = Query(..., description="YYYY-MM-DD"),
-    endDate: str = Query(..., description="YYYY-MM-DD"),
+    assetId: int = Query(..., gt=0),
+    startDate: date = Query(..., description="YYYY-MM-DD"),
+    endDate: date = Query(..., description="YYYY-MM-DD"),
     includeGps: bool = Query(default=True, description="Merge nearest GPS/Status/Speed telemetry packet"),
     limit: int = Query(default=5000, ge=100, le=20000),
     refresh: bool = Query(default=False),
-    authorization: str | None = Header(default=None),
+    auth: AuthContext = Depends(require_auth),
 ):
     """Un-downsampled raw LLS fuel records enriched with Ignition, GPS, Status (A/N), Speed & Gaps."""
-    scope = _auth_scope(authorization)
-    cache_key = f"raw_pkts:{scope}:{assetId}:{startDate}:{endDate}:{int(includeGps)}:{limit}"
-    if not refresh:
-        item = _CACHE.get(cache_key)
-        if item and (time.time() - item[0]) < 60:
-            return {**item[1], "fromCache": True}
+    start_s, end_s = validate_date_window(startDate, endDate)
+    scope = auth.tenant
+    authorization = auth.authorization
+    cache_key = f"raw_pkts:{scope}:{assetId}:{start_s}:{end_s}:{int(includeGps)}:{limit}"
 
-    try:
-        # Build date list inside [startDate, endDate] for GPS playback-route enrichment (cap to 7 most recent days)
-        d0 = datetime.strptime(startDate[:10], "%Y-%m-%d").date()
-        d1 = datetime.strptime(endDate[:10], "%Y-%m-%d").date()
-        if d1 < d0:
-            d0, d1 = d1, d0
+    async def _compute():
+        d0, d1 = startDate, endDate
         total_days = (d1 - d0).days + 1
         gps_start = d1 - timedelta(days=min(total_days - 1, 6))
         gps_dates = [(gps_start + timedelta(days=i)).isoformat() for i in range((d1 - gps_start).days + 1)]
@@ -572,6 +626,8 @@ async def get_raw_packets(
             )
             merged = []
             for r in results:
+                if isinstance(r, HTTPException) and r.status_code == 401:
+                    raise r
                 if isinstance(r, list):
                     merged.extend(r)
             return merged
@@ -586,7 +642,7 @@ async def get_raw_packets(
                     "parameter": "Fuel Tank (in ltr)",
                     "status": "Normal",
                     "startDateTime": q_start_str,
-                    "endDateTime": f"{endDate} 23:59:59",
+                    "endDateTime": f"{end_s} 23:59:59",
                     "assetIds": [assetId],
                 },
                 incoming_auth=authorization,
@@ -595,12 +651,19 @@ async def get_raw_packets(
             return_exceptions=True,
         )
 
+        warnings: list[str] = []
+        for lbl, r_obj in (("chartData", chart_res), ("playback-route", gps_raw)):
+            if isinstance(r_obj, HTTPException) and r_obj.status_code == 401:
+                raise r_obj
+            if isinstance(r_obj, Exception):
+                warnings.append(f"{lbl} unavailable")
+
         entry = None
         if isinstance(chart_res, dict) and chart_res:
             entry = chart_res if "canData" in chart_res else next(iter(chart_res.values()))
 
-        win_start_ms = int(datetime.strptime(f"{startDate} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
-        win_end_ms = int(datetime.strptime(f"{endDate} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        win_start_ms = int(datetime.strptime(f"{start_s} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        win_end_ms = int(datetime.strptime(f"{end_s} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
 
         raw_can_in = (entry.get("canData") or []) if isinstance(entry, dict) else []
         raw_ign_in = (entry.get("ignitionData") or []) if isinstance(entry, dict) else []
@@ -846,18 +909,29 @@ async def get_raw_packets(
             "dropSpikes": drop_spikes,
             "firstTs": packets[0]["ts"] if packets else None,
             "lastTs": packets[-1]["ts"] if packets else None,
-            "startDate": startDate,
-            "endDate": endDate,
+            "startDate": start_s,
+            "endDate": end_s,
         }
 
-        payload = {
+        return {
             "assetId": assetId,
             "summary": summary,
             "packets": out_packets,
+            "warnings": warnings,
             "fromCache": False,
         }
-        _CACHE[cache_key] = (time.time(), payload)
-        return payload
+
+    try:
+        payload, from_cache = await _CACHE.coalesce(
+            cache_key,
+            _compute,
+            ttl=60.0,
+            refresh=refresh,
+            should_cache=lambda p: not p.get("warnings"),
+        )
+        return {**payload, "fromCache": from_cache}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"raw-packets error: {exc}") from exc
 
@@ -865,20 +939,14 @@ async def get_raw_packets(
 @app.get("/api/cortex/tv-monitor")
 async def get_tv_monitor(
     refresh: bool = Query(default=False, description="Bypass 60s cache and fetch fresh upstream data"),
-    authorization: str | None = Header(default=None),
+    auth: AuthContext = Depends(require_auth),
 ):
     """Live 3-Shift Office TV Wallboard feed (cached 60s unless refresh=1)."""
-    scope = _auth_scope(authorization)
+    scope = auth.tenant
+    authorization = auth.authorization
     cache_key = f"tv_monitor_live:{scope}"
-    if not refresh:
-        item = _CACHE.get(cache_key)
-        if item and (time.time() - item[0]) < 60:
-            return {**item[1], "fromCache": True}
 
-    try:
-        from datetime import timedelta
-
-        # IST = UTC + 5:30 (WCL Maharashtra / MP operating timezone)
+    async def _compute():
         ist = timezone(timedelta(hours=5, minutes=30))
         now_ist = datetime.now(ist)
         today_str = now_ist.strftime("%Y-%m-%d")
@@ -918,6 +986,13 @@ async def get_tv_monitor(
             ),
             return_exceptions=True,
         )
+
+        warnings: list[str] = []
+        for lbl, r_obj in (("status-count", status_res), ("dashboard-summary", sum3_res), ("fuel-events", ev_res), ("chartData", chart_res)):
+            if isinstance(r_obj, HTTPException) and r_obj.status_code == 401:
+                raise r_obj
+            if isinstance(r_obj, Exception):
+                warnings.append(f"{lbl} unavailable")
 
         status_counts = status_res if isinstance(status_res, dict) else {}
         sum3_rows = sum3_res if isinstance(sum3_res, list) else []
@@ -1227,7 +1302,7 @@ async def get_tv_monitor(
         day_hrs = round(sum(s["engineHrs"] for s in shift_cards), 1)
         day_alerts = sum(s["alerts"] for s in shift_cards)
 
-        payload = {
+        return {
             "generatedAtIst": now_ist.strftime("%d %b %Y · %H:%M:%S IST"),
             "operationalDate": op_day_str,
             "latestTelemetryIst": latest_dt_ist.strftime("%d %b %H:%M IST"),
@@ -1276,10 +1351,21 @@ async def get_tv_monitor(
             "hourlySeries": cum_series,
             "refillQueue": refill_queue,
             "recentEvents": recent_feed,
+            "warnings": warnings,
             "fromCache": False,
         }
-        _CACHE[cache_key] = (time.time(), payload)
-        return payload
+
+    try:
+        payload, from_cache = await _CACHE.coalesce(
+            cache_key,
+            _compute,
+            ttl=60.0,
+            refresh=refresh,
+            should_cache=lambda p: not p.get("warnings"),
+        )
+        return {**payload, "fromCache": from_cache}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"TV monitor feed error: {exc}") from exc
 
@@ -1293,24 +1379,16 @@ RUNTIME_DIR = Path("/tmp") if os.getenv("VERCEL") else DASH_DIR
 CUSTOM_GF_FILE = RUNTIME_DIR / "custom_geofences.json"
 TRIP_REPO_FILE = RUNTIME_DIR / "trip_pattern_repo.json"
 
-
-def _load_trip_repo() -> dict:
-    default_repo = {"patterns": [], "tripFeedback": []}
-    if not TRIP_REPO_FILE.exists():
-        return default_repo
-    try:
-        data = json.loads(TRIP_REPO_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data.setdefault("patterns", [])
-            data.setdefault("tripFeedback", [])
-            return data
-    except Exception:
-        pass
-    return default_repo
+GF_STORE = TenantGeofenceStore(CUSTOM_GF_FILE, legacy_owner="WCLAdmin")
+TRIP_REPO_STORE = TenantTripRepoStore(TRIP_REPO_FILE, legacy_owner="WCLAdmin")
 
 
-def _save_trip_repo(repo: dict) -> None:
-    TRIP_REPO_FILE.write_text(json.dumps(repo, indent=2), encoding="utf-8")
+def _load_trip_repo(tenant: str) -> dict:
+    return TRIP_REPO_STORE.load_for(tenant)
+
+
+def _save_trip_repo(tenant: str, repo: dict) -> None:
+    TRIP_REPO_STORE.save_for(tenant, repo)
 
 
 def _angle_diff_deg(a: float, b: float) -> float:
@@ -1432,18 +1510,8 @@ def _is_tipper_asset(asset_class: str, name: str) -> bool:
     return any(k in s for k in ("tipper", "dumper", "dumer", "dump truck"))
 
 
-def _load_custom_geofences() -> list[dict]:
-    if not CUSTOM_GF_FILE.exists():
-        return []
-    try:
-        data = json.loads(CUSTOM_GF_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def _save_custom_geofences(items: list[dict]) -> None:
-    CUSTOM_GF_FILE.write_text(json.dumps(items, indent=2), encoding="utf-8")
+def _load_custom_geofences(tenant: str) -> list[dict]:
+    return GF_STORE.list_for(tenant)
 
 
 def _normalize_beta_geofence(g: dict) -> dict:
@@ -1600,15 +1668,16 @@ async def _get_beta_geofences(site_ids_csv: str, authorization: str | None = Non
 
 
 @app.get("/api/cortex/map-fleet")
-async def get_map_fleet(authorization: str | None = Header(default=None)):
+async def get_map_fleet(
+    refresh: bool = Query(default=False),
+    auth: AuthContext = Depends(require_auth),
+):
     """Live Fleet Map payload: 3-level tree, live GPS, geofences & recent refuels."""
-    scope = _auth_scope(authorization)
+    scope = auth.tenant
+    authorization = auth.authorization
     cache_key = f"map_fleet_live:{scope}"
-    item = _CACHE.get(cache_key)
-    if item and (time.time() - item[0]) < 30:
-        return {**item[1], "fromCache": True}
 
-    try:
+    async def _compute():
         assets, sites = await _get_all_assets_and_sites(authorization)
         site_ids = [str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id")]
         site_ids_csv = ",".join(site_ids)
@@ -1624,10 +1693,17 @@ async def get_map_fleet(authorization: str | None = Header(default=None)):
             return_exceptions=True,
         )
 
+        warnings: list[str] = []
+        for lbl, r_obj in (("asset-locations", locs_res), ("geofences", beta_gfs_res), ("fuel-events", ev_res)):
+            if isinstance(r_obj, HTTPException) and r_obj.status_code == 401:
+                raise r_obj
+            if isinstance(r_obj, Exception):
+                warnings.append(f"{lbl} unavailable")
+
         locs = locs_res if isinstance(locs_res, dict) else {}
         beta_gfs = beta_gfs_res if isinstance(beta_gfs_res, list) else []
         fuel_events = ev_res if isinstance(ev_res, list) else []
-        custom_gfs = _load_custom_geofences()
+        custom_gfs = _load_custom_geofences(scope)
         all_gfs = beta_gfs + custom_gfs
 
         # Map recent fuel events by vehicle name
@@ -1738,7 +1814,7 @@ async def get_map_fleet(authorization: str | None = Header(default=None)):
         _, _, cur_sid, cur_lbl = _resolve_shift_window_ist(None, "CURRENT")
         _, _, prev_sid, prev_lbl = _resolve_shift_window_ist(None, "PREVIOUS")
 
-        payload = {
+        return {
             "generatedAtIst": now_ist.strftime("%d %b %Y · %H:%M:%S IST"),
             "todayDate": today_str,
             "currentShift": {"id": cur_sid, "label": cur_lbl},
@@ -1759,30 +1835,39 @@ async def get_map_fleet(authorization: str | None = Header(default=None)):
             "assets": fleet,
             "geofences": all_gfs,
             "refuelOverview": refuel_overview,
+            "warnings": warnings,
             "fromCache": False,
         }
-        _CACHE[cache_key] = (time.time(), payload)
-        return payload
+
+    try:
+        payload, from_cache = await _CACHE.coalesce(
+            cache_key,
+            _compute,
+            ttl=30.0,
+            refresh=refresh,
+            should_cache=lambda p: not p.get("warnings"),
+        )
+        return {**payload, "fromCache": from_cache}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Map fleet feed error: {exc}") from exc
 
 
 @app.get("/api/cortex/map-geofences")
-async def list_map_geofences(authorization: str | None = Header(default=None)):
-    _, sites = await _get_all_assets_and_sites(authorization)
+async def list_map_geofences(auth: AuthContext = Depends(require_auth)):
+    _, sites = await _get_all_assets_and_sites(auth.authorization)
     sids = ",".join(str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id"))
-    beta_gfs = await _get_beta_geofences(sids, authorization)
-    return {"geofences": beta_gfs + _load_custom_geofences()}
+    beta_gfs = await _get_beta_geofences(sids, auth.authorization)
+    return {"geofences": beta_gfs + _load_custom_geofences(auth.tenant)}
 
 
 @app.post("/api/cortex/map-geofences")
-async def create_custom_geofence(body: dict = Body(...)):
-    """Save a user-drawn custom geofence (circle or polygon) for WCL map & Tipper Trip Configurator."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Geofence name is required")
-    shape = (body.get("shape") or "circle").lower()
-    zone_role = (body.get("zoneRole") or "LOAD_ZONE").upper()
+async def create_custom_geofence(body: GeofenceCreate, auth: AuthContext = Depends(require_auth)):
+    """Save a user-drawn custom geofence (circle or polygon) scoped strictly to the signed-in tenant."""
+    name = body.name
+    shape = body.shape
+    zone_role = body.zoneRole.upper()
     color_map = {
         "LOAD_ZONE": "#5B5CF6",
         "DUMP_ZONE": "#F59E0B",
@@ -1790,18 +1875,16 @@ async def create_custom_geofence(body: dict = Body(...)):
         "WEIGHBRIDGE": "#06B6D4",
         "PIT_BOUNDARY": "#EF4444",
     }
-    color = body.get("color") or color_map.get(zone_role, "#5B5CF6")
+    color = body.color or color_map.get(zone_role, "#5B5CF6")
     gid = f"custom_{uuid.uuid4().hex[:8]}"
 
     if shape == "circle":
-        center = body.get("center") or []
-        rad = float(body.get("radiusM") or 120.0)
-        if len(center) != 2:
-            raise HTTPException(status_code=400, detail="Circle geofence requires center [lat, lon]")
+        center = body.center or []
+        rad = float(body.radiusM or 120.0)
         gf = {
             "id": gid,
             "name": name,
-            "siteId": body.get("siteId"),
+            "siteId": body.siteId,
             "type": zone_role.replace("_", " "),
             "zoneRole": zone_role,
             "shape": "circle",
@@ -1814,9 +1897,7 @@ async def create_custom_geofence(body: dict = Body(...)):
             "createdAtIst": datetime.now(IST_TZ).strftime("%d %b %H:%M IST"),
         }
     else:
-        coords = body.get("coordinates") or []
-        if len(coords) < 3:
-            raise HTTPException(status_code=400, detail="Polygon geofence requires at least 3 coordinates")
+        coords = body.coordinates or []
         clean = [[round(float(c[0]), 6), round(float(c[1]), 6)] for c in coords]
         center = [
             round(sum(c[0] for c in clean) / len(clean), 6),
@@ -1825,7 +1906,7 @@ async def create_custom_geofence(body: dict = Body(...)):
         gf = {
             "id": gid,
             "name": name,
-            "siteId": body.get("siteId"),
+            "siteId": body.siteId,
             "type": zone_role.replace("_", " "),
             "zoneRole": zone_role,
             "shape": "polygon",
@@ -1838,39 +1919,34 @@ async def create_custom_geofence(body: dict = Body(...)):
             "createdAtIst": datetime.now(IST_TZ).strftime("%d %b %H:%M IST"),
         }
 
-    items = _load_custom_geofences()
-    items.append(gf)
-    _save_custom_geofences(items)
-    _CACHE.pop("map_fleet_live", None)
-    return {"geofence": gf}
+    saved = GF_STORE.add_for(auth.tenant, gf)
+    _CACHE.delete(f"map_fleet_live:{auth.tenant}")
+    return {"geofence": saved}
 
 
 @app.delete("/api/cortex/map-geofences/{gid}")
-async def delete_custom_geofence(gid: str):
-    items = _load_custom_geofences()
-    kept = [g for g in items if g.get("id") != gid]
-    if len(kept) == len(items):
+async def delete_custom_geofence(gid: str, auth: AuthContext = Depends(require_auth)):
+    if not GF_STORE.delete_for(auth.tenant, gid):
         raise HTTPException(status_code=404, detail="Custom geofence not found (Beta geofences are read-only)")
-    _save_custom_geofences(kept)
-    _CACHE.pop("map_fleet_live", None)
+    _CACHE.delete(f"map_fleet_live:{auth.tenant}")
     return {"deleted": gid}
 
 
 async def _get_raw_playback(asset_id: int, date_str: str, authorization: str | None = None) -> list[dict]:
     scope = _auth_scope(authorization)
     ck = f"playback:{scope}:{asset_id}:{date_str}"
-    cached = _cache_get(ck)
-    if cached is not None:
-        return cached["pts"]
-    res = await client.request(
-        "GET",
-        "/map/playback-route",
-        params={"assetId": asset_id, "playbackDate": date_str},
-        incoming_auth=authorization,
-    )
-    pts = res if isinstance(res, list) else []
-    _CACHE[ck] = (time.time(), {"pts": pts})
-    return pts
+
+    async def _load():
+        res = await client.request(
+            "GET",
+            "/map/playback-route",
+            params={"assetId": asset_id, "playbackDate": date_str},
+            incoming_auth=authorization,
+        )
+        return {"pts": res if isinstance(res, list) else []}
+
+    out, _ = await _CACHE.coalesce(ck, _load, ttl=600.0)
+    return out["pts"]
 
 
 def _speed_band(kph: float, slow_kph: float) -> str:
@@ -1884,19 +1960,18 @@ def _speed_band(kph: float, slow_kph: float) -> str:
 
 
 @app.post("/api/cortex/map-trips")
-async def analyze_map_trips(body: dict = Body(...), authorization: str | None = Header(default=None)):
+async def analyze_map_trips(body: MapTripsRequest, auth: AuthContext = Depends(require_auth)):
     """Shift GPS track, speed-colored route, stop hotspots, refuel pins, and Tipper Trip Configurator analytics."""
-    asset_id = int(body.get("assetId") or 0)
-    if not asset_id:
-        raise HTTPException(status_code=400, detail="assetId is required")
-
-    date_str = body.get("date")  # Optional YYYY-MM-DD
-    shift_req = body.get("shift") or "PREVIOUS"
-    load_zone_ids = set(body.get("loadZoneIds") or [])
-    dump_zone_ids = set(body.get("dumpZoneIds") or [])
-    min_stop_min = max(0.5, float(body.get("minStopMin") or 2.0))
-    slow_speed_kph = max(2.0, min(25.0, float(body.get("slowSpeedKph") or 8.0)))
-    min_trip_dist_m = max(80.0, float(body.get("minTripDistM") or 250.0))
+    asset_id = body.assetId
+    date_str = body.date
+    shift_req = body.shift
+    load_zone_ids = set(body.loadZoneIds)
+    dump_zone_ids = set(body.dumpZoneIds)
+    min_stop_min = body.minStopMin
+    slow_speed_kph = body.slowSpeedKph
+    min_trip_dist_m = body.minTripDistM
+    authorization = auth.authorization
+    scope = auth.tenant
 
     st_ist, en_ist, resolved_sid, shift_label = _resolve_shift_window_ist(date_str, shift_req)
     d1 = st_ist.date().isoformat()
@@ -1912,6 +1987,11 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
 
     sids_csv = ",".join(str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id"))
 
+    # Cognecto /omnicomm/chartData interprets startDateTime in UTC (+5:30 shift to IST),
+    # so subtract 5h30m on the request and strictly clip returned points to [st_ist, en_ist] wall-clock.
+    q_chart_start = (st_ist.replace(tzinfo=None) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    q_chart_end = en_ist.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+
     # Fetch playback GPS, geofences, fuel events, and fuel chartData in parallel
     pb_tasks = [_get_raw_playback(asset_id, d, authorization) for d in dates_to_fetch]
     pb_results, beta_gfs, ev_res, chart_res = await asyncio.gather(
@@ -1924,8 +2004,8 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
             json_body={
                 "parameter": "Fuel Tank (in ltr)",
                 "status": "Normal",
-                "startDateTime": st_ist.strftime("%Y-%m-%d %H:%M:%S"),
-                "endDateTime": en_ist.strftime("%Y-%m-%d %H:%M:%S"),
+                "startDateTime": q_chart_start,
+                "endDateTime": q_chart_end,
                 "assetIds": [asset_id],
             },
             incoming_auth=authorization,
@@ -1933,7 +2013,11 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
         return_exceptions=True,
     )
 
-    all_gfs = (beta_gfs if isinstance(beta_gfs, list) else []) + _load_custom_geofences()
+    for r_obj in (beta_gfs, ev_res, chart_res):
+        if isinstance(r_obj, HTTPException) and r_obj.status_code == 401:
+            raise r_obj
+
+    all_gfs = (beta_gfs if isinstance(beta_gfs, list) else []) + _load_custom_geofences(scope)
     gf_by_id = {g["id"]: g for g in all_gfs}
 
     raw_pts = []
@@ -2144,8 +2228,15 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
     refuel_points = []
     if isinstance(chart_res, dict) and chart_res:
         entry = chart_res if "canData" in chart_res else next(iter(chart_res.values()))
+        # chartData timestamps are IST wall-clock stored as UTC epoch; clip strictly to [st_ist, en_ist]
+        st_wall_s = st_ist.replace(tzinfo=timezone.utc).timestamp()
+        en_wall_s = en_ist.replace(tzinfo=timezone.utc).timestamp()
         can_pts = sorted(
-            [(int(p[0]) / 1000.0, float(p[1])) for p in (entry.get("canData") or []) if len(p) >= 2],
+            [
+                (int(p[0]) / 1000.0, float(p[1]))
+                for p in (entry.get("canData") or [])
+                if len(p) >= 2 and st_wall_s <= (int(p[0]) / 1000.0) <= en_wall_s
+            ],
             key=lambda x: x[0],
         )
         # 20-min median smoothing for shift fuel burn
@@ -2207,7 +2298,7 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
         "repoStats": {},
     }
 
-    repo = _load_trip_repo()
+    repo = _load_trip_repo(scope)
     ai_discovery["repoStats"] = _repo_stats(repo)
     rejected_pats = [p for p in repo["patterns"] if p.get("status") == "rejected"]
     confirmed_pats = [p for p in repo["patterns"] if p.get("status") == "confirmed"]
@@ -2749,9 +2840,9 @@ async def analyze_map_trips(body: dict = Body(...), authorization: str | None = 
 
 
 @app.get("/api/cortex/ai-trips/repo")
-async def get_ai_trip_repo():
-    """Return the persistent AI Trip Pattern Repository & accuracy metrics."""
-    repo = _load_trip_repo()
+async def get_ai_trip_repo(auth: AuthContext = Depends(require_auth)):
+    """Return the tenant-scoped persistent AI Trip Pattern Repository & accuracy metrics."""
+    repo = _load_trip_repo(auth.tenant)
     return {
         "patterns": list(reversed(repo.get("patterns") or [])),
         "tripFeedback": list(reversed(repo.get("tripFeedback") or []))[:60],
@@ -2760,18 +2851,15 @@ async def get_ai_trip_repo():
 
 
 @app.post("/api/cortex/ai-trips/feedback/pattern")
-async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | None = Header(default=None)):
-    """Teach the AI Trip Repository: confirm, swap Load<->Dump, or reject a discovered haul corridor."""
-    action = str(body.get("action") or "confirm").lower()  # confirm | swap | reject
-    load_center = body.get("loadCenter") or []
-    dump_center = body.get("dumpCenter") or []
-    if len(load_center) != 2 or len(dump_center) != 2:
-        raise HTTPException(status_code=400, detail="loadCenter and dumpCenter [lat, lon] are required")
-
-    load_name = (body.get("loadName") or "Verified Load Face").strip()
-    dump_name = (body.get("dumpName") or "Verified Dump Yard").strip()
-    load_r = float(body.get("loadRadiusM") or 150.0)
-    dump_r = float(body.get("dumpRadiusM") or 150.0)
+async def save_ai_pattern_feedback(body: PatternFeedbackRequest, auth: AuthContext = Depends(require_auth)):
+    """Teach the tenant's AI Trip Repository: confirm, swap Load<->Dump, or reject a discovered haul corridor."""
+    action = body.action
+    load_center = list(body.loadCenter)
+    dump_center = list(body.dumpCenter)
+    load_name = (body.loadName or "Verified Load Face").strip()
+    dump_name = (body.dumpName or "Verified Dump Yard").strip()
+    load_r = float(body.loadRadiusM)
+    dump_r = float(body.dumpRadiusM)
 
     if action == "swap":
         load_center, dump_center = dump_center, load_center
@@ -2784,11 +2872,10 @@ async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | 
     else:
         status = "confirmed"
 
-    user_name = _auth_scope(authorization)
+    user_name = auth.tenant
     now_ist_s = datetime.now(IST_TZ).strftime("%d %b %H:%M IST")
-    repo = _load_trip_repo()
+    repo = _load_trip_repo(user_name)
 
-    # Update existing matching corridor if present, otherwise append new learned pattern!
     existing = next(
         (p for p in repo["patterns"] if _corridor_matches(p.get("loadCenter", []), p.get("dumpCenter", []), load_center, dump_center, 180.0)),
         None,
@@ -2810,9 +2897,9 @@ async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | 
     else:
         saved = {
             "id": f"pat_{uuid.uuid4().hex[:8]}",
-            "siteId": body.get("siteId"),
-            "siteName": (body.get("siteName") or "Site").strip(),
-            "assetName": (body.get("assetName") or "").strip(),
+            "siteId": body.siteId,
+            "siteName": (body.siteName or "Site").strip(),
+            "assetName": (body.assetName or "").strip(),
             "loadName": load_name,
             "dumpName": dump_name,
             "loadCenter": [round(float(load_center[0]), 6), round(float(load_center[1]), 6)],
@@ -2820,31 +2907,30 @@ async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | 
             "dumpCenter": [round(float(dump_center[0]), 6), round(float(dump_center[1]), 6)],
             "dumpRadiusM": round(dump_r, 1),
             "corridorMeters": round(_haversine_m(float(load_center[0]), float(load_center[1]), float(dump_center[0]), float(dump_center[1]))),
-            "sampleTrips": int(body.get("sampleTrips") or 0),
-            "sampleCycleMin": float(body.get("sampleCycleMin") or 0),
+            "sampleTrips": int(body.sampleTrips),
+            "sampleCycleMin": float(body.sampleCycleMin),
             "status": status,
             "confirmedCount": 1 if status == "confirmed" else 0,
             "rejectedCount": 1 if status == "rejected" else 0,
-            "createdBy": user_name if user_name != "default" else "Operator",
+            "createdBy": user_name,
             "createdAtIst": now_ist_s,
             "updatedAtIst": now_ist_s,
         }
         repo["patterns"].append(saved)
 
-    _save_trip_repo(repo)
+    _save_trip_repo(user_name, repo)
 
-    # Optionally save Load & Dump hubs as persistent custom geofences too
-    if status == "confirmed" and body.get("alsoSaveGeofences"):
-        gfs = _load_custom_geofences()
+    if status == "confirmed" and body.alsoSaveGeofences:
+        existing_gfs = _load_custom_geofences(user_name)
         for nm, ctr, rad, role, col in [
             (load_name, saved["loadCenter"], load_r, "LOAD_ZONE", "#5B5CF6"),
             (dump_name, saved["dumpCenter"], dump_r, "DUMP_ZONE", "#F59E0B"),
         ]:
-            if not any(g.get("name") == nm for g in gfs):
-                gfs.append({
+            if not any(g.get("name") == nm for g in existing_gfs):
+                GF_STORE.add_for(user_name, {
                     "id": f"custom_{uuid.uuid4().hex[:8]}",
                     "name": nm,
-                    "siteId": body.get("siteId"),
+                    "siteId": body.siteId,
                     "type": role.replace("_", " "),
                     "zoneRole": role,
                     "shape": "circle",
@@ -2856,27 +2942,23 @@ async def save_ai_pattern_feedback(body: dict = Body(...), authorization: str | 
                     "source": "custom",
                     "createdAtIst": now_ist_s,
                 })
-        _save_custom_geofences(gfs)
+        _CACHE.delete(f"map_fleet_live:{user_name}")
 
     return {"pattern": saved, "stats": _repo_stats(repo)}
 
 
 @app.post("/api/cortex/ai-trips/feedback/trip")
-async def save_ai_trip_verdict(body: dict = Body(...), authorization: str | None = Header(default=None)):
+async def save_ai_trip_verdict(body: TripFeedbackRequest, auth: AuthContext = Depends(require_auth)):
     """Record thumbs-up / thumbs-down feedback on an individual AI-detected trip."""
-    asset_id = int(body.get("assetId") or 0)
-    trip_no = int(body.get("tripNo") or 0)
-    verdict = str(body.get("verdict") or "up").lower()
-    if not asset_id or not trip_no or verdict not in ("up", "down"):
-        raise HTTPException(status_code=400, detail="assetId, tripNo, and verdict ('up'|'down') required")
-
-    date_s = str(body.get("date") or "")
-    shift_s = str(body.get("shift") or "")
-    pattern_id = body.get("patternId")
+    asset_id = body.assetId
+    trip_no = body.tripNo
+    verdict = body.verdict
+    date_s = body.date
+    shift_s = body.shift
+    pattern_id = body.patternId
     now_ist_s = datetime.now(IST_TZ).strftime("%d %b %H:%M IST")
-    repo = _load_trip_repo()
+    repo = _load_trip_repo(auth.tenant)
 
-    # Upsert feedback for this (assetId, date, shift, tripNo)
     prev = next(
         (f for f in repo["tripFeedback"] if f.get("assetId") == asset_id and f.get("date") == date_s and f.get("shift") == shift_s and f.get("tripNo") == trip_no),
         None,
@@ -2889,22 +2971,21 @@ async def save_ai_trip_verdict(body: dict = Body(...), authorization: str | None
         entry = {
             "id": f"fb_{uuid.uuid4().hex[:8]}",
             "assetId": asset_id,
-            "assetName": (body.get("assetName") or "").strip(),
+            "assetName": body.assetName.strip(),
             "date": date_s,
             "shift": shift_s,
             "tripNo": trip_no,
             "verdict": verdict,
             "patternId": pattern_id,
-            "loadZone": body.get("loadZone") or "",
-            "dumpZone": body.get("dumpZone") or "",
-            "totalKm": body.get("totalKm") or 0,
-            "cycleMin": body.get("cycleMin") or 0,
-            "by": _auth_scope(authorization),
+            "loadZone": body.loadZone,
+            "dumpZone": body.dumpZone,
+            "totalKm": body.totalKm,
+            "cycleMin": body.cycleMin,
+            "by": auth.tenant,
             "updatedAtIst": now_ist_s,
         }
         repo["tripFeedback"].append(entry)
 
-    # Also reinforce linked repository pattern score
     if pattern_id:
         for p in repo["patterns"]:
             if p.get("id") == pattern_id:
@@ -2915,24 +2996,29 @@ async def save_ai_trip_verdict(body: dict = Body(...), authorization: str | None
                 p["updatedAtIst"] = now_ist_s
                 break
 
-    _save_trip_repo(repo)
+    _save_trip_repo(auth.tenant, repo)
     return {"feedback": entry, "stats": _repo_stats(repo)}
 
 
 @app.delete("/api/cortex/ai-trips/repo/{pattern_id}")
-async def delete_ai_repo_pattern(pattern_id: str):
-    repo = _load_trip_repo()
+async def delete_ai_repo_pattern(pattern_id: str, auth: AuthContext = Depends(require_auth)):
+    repo = _load_trip_repo(auth.tenant)
     before = len(repo["patterns"])
     repo["patterns"] = [p for p in repo["patterns"] if p.get("id") != pattern_id]
     if len(repo["patterns"]) == before:
         raise HTTPException(status_code=404, detail="Pattern not found")
-    _save_trip_repo(repo)
+    _save_trip_repo(auth.tenant, repo)
     return {"deleted": pattern_id, "stats": _repo_stats(repo)}
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "product": "Cortex-F | Fuel & Fleet Intelligence", "upstream": client.base_url}
+    return {
+        "status": "ok",
+        "product": "Cortex-F | Fuel & Fleet Intelligence",
+        "upstream": client.base_url,
+        "cache": _CACHE.stats(),
+    }
 
 
 @app.get("/favicon.svg")
@@ -2944,11 +3030,6 @@ async def favicon():
 @app.get("/map_module.js")
 async def map_module_js():
     return FileResponse(DASH_DIR / "map_module.js", media_type="application/javascript")
-
-
-@app.get("/wcl_live_data.js")
-async def wcl_live_data_js():
-    return FileResponse(DASH_DIR / "wcl_live_data.js", media_type="application/javascript")
 
 
 @app.get("/login")
@@ -2964,6 +3045,3 @@ async def tv_monitor_page():
 @app.get("/")
 async def index():
     return FileResponse(DASH_DIR / "index.html")
-
-
-app.mount("/", StaticFiles(directory=str(DASH_DIR)), name="static")
