@@ -12,7 +12,8 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="./map_module.js?v=10"></script>
+  <script src="./map_module.js?v=11"></script>
+  <script src="./drain_forensics.js?v=1"></script>
   <style>
     :root {
       /* Cortex Family Light Theme Tokens */
@@ -1315,6 +1316,212 @@
       from { opacity: 0; transform: translateY(10px); }
       to { opacity: 1; transform: translateY(0); }
     }
+    @keyframes cxSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .cx-spin { animation: cxSpin 0.9s linear infinite; }
+
+    /* ============================================================
+       Drain Forensics & Traceability View (Light + Dark)
+       ============================================================ */
+    .nav-badge-red {
+      margin-left: auto;
+      min-width: 19px; height: 19px; padding: 0 6px;
+      border-radius: 999px;
+      background: #D85850; color: #FFFFFF;
+      font-size: 10.5px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .sidebar.collapsed .nav-badge-red { display: none !important; }
+
+    .df-layout {
+      display: grid;
+      grid-template-columns: 330px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .df-rail {
+      position: sticky;
+      top: 12px;
+      background: var(--cx-surface);
+      border: 1px solid var(--cx-border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: calc(100vh - 88px);
+      overflow: hidden;
+    }
+    .df-queue-kpis {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .df-mini-kpi {
+      background: var(--cx-surface-soft);
+      border: 1px solid var(--cx-border);
+      border-radius: 9px;
+      padding: 7px 6px;
+      text-align: center;
+    }
+    .df-mini-kpi .v {
+      font-size: 13px; font-weight: 700;
+      color: var(--cx-text-strong);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .df-mini-kpi .l {
+      font-size: 9.5px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--cx-text-muted); margin-top: 2px;
+    }
+    .df-queue-list {
+      display: flex; flex-direction: column; gap: 7px;
+      overflow-y: auto; padding-right: 2px;
+      flex: 1; min-height: 160px;
+    }
+    .df-inc-card {
+      width: 100%; text-align: left;
+      background: var(--cx-surface-soft);
+      border: 1px solid var(--cx-border);
+      border-left: 3.5px solid var(--cx-red);
+      border-radius: 10px;
+      padding: 10px 11px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      display: flex; flex-direction: column; gap: 5px;
+      color: inherit; font-family: inherit;
+    }
+    .df-inc-card:hover {
+      border-color: var(--cx-border-strong);
+      border-left-color: var(--cx-red);
+      background: var(--cx-surface);
+      transform: translateY(-1px);
+    }
+    .df-inc-card.active {
+      background: var(--cx-red-soft);
+      border-color: rgba(216, 88, 80, 0.45);
+      border-left-color: var(--cx-red);
+      box-shadow: 0 2px 10px rgba(216, 88, 80, 0.12);
+    }
+    .df-inc-top {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .df-inc-veh {
+      font-size: 12.5px; font-weight: 700; color: var(--cx-text-strong);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .df-inc-vol {
+      font-size: 12.5px; font-weight: 800; color: var(--cx-red); flex-shrink: 0;
+    }
+    .df-inc-sub {
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      font-size: 11px; color: var(--cx-text-muted);
+    }
+    .df-inc-badges { display: flex; gap: 5px; flex-wrap: wrap; }
+
+    .df-workspace {
+      display: flex; flex-direction: column; gap: 14px; min-width: 0;
+    }
+    .df-verdict-banner {
+      border-radius: 13px;
+      padding: 14px 18px;
+      border: 1px solid var(--cx-border);
+      border-left: 4px solid var(--cx-primary);
+      background: var(--cx-surface);
+    }
+    .df-verdict-banner.pilferage {
+      border-color: rgba(216, 88, 80, 0.35);
+      border-left-color: #D85850;
+      background: linear-gradient(135deg, rgba(216, 88, 80, 0.08), var(--cx-surface) 60%);
+    }
+    .df-verdict-banner.slosh {
+      border-color: rgba(231, 122, 45, 0.35);
+      border-left-color: #E77A2D;
+      background: linear-gradient(135deg, rgba(231, 122, 45, 0.08), var(--cx-surface) 60%);
+    }
+    .df-verdict-banner.review {
+      border-color: rgba(91, 92, 246, 0.35);
+      border-left-color: #5B5CF6;
+      background: linear-gradient(135deg, rgba(91, 92, 246, 0.08), var(--cx-surface) 60%);
+    }
+    .df-verdict-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .df-reasons-list {
+      margin: 8px 0 0 18px; padding: 0;
+      font-size: 12px; color: var(--cx-text); line-height: 1.5;
+    }
+    .df-reasons-list li + li { margin-top: 2px; }
+
+    .df-proof-5 {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .df-proof-box {
+      background: var(--cx-surface);
+      border: 1px solid var(--cx-border);
+      border-radius: 11px;
+      padding: 11px 13px;
+    }
+    .df-proof-box .k {
+      font-size: 10px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.04em; color: var(--cx-text-muted);
+    }
+    .df-proof-box .v {
+      font-size: 14.5px; font-weight: 700; color: var(--cx-text-strong);
+      margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .df-proof-box .s {
+      font-size: 10.5px; color: var(--cx-text-muted); margin-top: 3px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .df-evidence-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 14px;
+    }
+    .df-repeat-strip {
+      padding: 12px 16px;
+      border-left: 4px solid var(--cx-red);
+    }
+    .df-sister-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 9px; border-radius: 8px;
+      border: 1px solid var(--cx-border);
+      background: var(--cx-surface-soft);
+      color: var(--cx-text); font-size: 11px;
+      cursor: pointer; transition: all 0.14s ease;
+    }
+    .df-sister-chip:hover { border-color: var(--cx-red); background: var(--cx-red-soft); }
+    .df-sister-chip.current {
+      border-color: var(--cx-red); background: var(--cx-red-soft);
+      box-shadow: 0 0 0 1px rgba(216, 88, 80, 0.35);
+    }
+    .df-pkt-drain-row {
+      background: rgba(216, 88, 80, 0.11) !important;
+    }
+    .df-pkt-drain-row td:first-child {
+      box-shadow: inset 3px 0 0 #D85850;
+    }
+    .df-inline-btn {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 6px;
+      border: 1px solid rgba(216, 88, 80, 0.4);
+      background: var(--cx-red-soft); color: var(--cx-red);
+      font-size: 11px; font-weight: 700; cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .df-inline-btn:hover { background: var(--cx-red); color: #FFFFFF; border-color: var(--cx-red); }
+    @media (max-width: 1280px) {
+      .df-proof-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .df-evidence-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 980px) {
+      .df-layout { grid-template-columns: 1fr; }
+      .df-rail { position: static; max-height: 360px; }
+    }
   </style>
 </head>
 <body>
@@ -1340,6 +1547,11 @@
           <button class="nav-item" data-view="command" title="Command Center" onclick="switchView('command')">
             <i data-lucide="activity"></i>
             <span class="nav-label">Command Center</span>
+          </button>
+          <button class="nav-item" data-view="drains" title="Drain Forensics &amp; Traceability" onclick="switchView('drains')">
+            <i data-lucide="shield-alert"></i>
+            <span class="nav-label">Drain Forensics</span>
+            <span class="nav-badge-red" id="nav-drains-badge" style="display:none">0</span>
           </button>
         </div>
 
@@ -2364,6 +2576,51 @@
           </div>
         </section>
 
+        <!-- ==================== PAGE 4: DRAIN FORENSICS & TRACEABILITY ==================== -->
+        <section class="view-section" id="view-drains">
+          <div class="df-layout">
+            <!-- Left Rail: Incident Queue + Range Switcher + Filters -->
+            <aside class="df-rail">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:var(--cx-text-strong)">Drain Incident Queue</div>
+                  <div style="font-size:11px;color:var(--cx-text-muted)">Click any drain for full forensic dossier</div>
+                </div>
+                <button class="tree-zoom-btn" title="Refresh drain scan" onclick="loadDrainIncidentQueue(true, null)">
+                  <i data-lucide="refresh-cw" style="width:13px;height:13px"></i>
+                </button>
+              </div>
+
+              <div class="noc-mini-pills" id="df-range-pills">
+                <button class="noc-mini-pill active" data-rm="active" onclick="setDfRangeMode('active', this)">Active Range</button>
+                <button class="noc-mini-pill" data-rm="30d" onclick="setDfRangeMode('30d', this)">Last 30D</button>
+                <button class="noc-mini-pill" data-rm="90d" onclick="setDfRangeMode('90d', this)">Last 90D</button>
+              </div>
+
+              <div class="df-queue-kpis" id="df-queue-kpis"></div>
+
+              <input type="text" class="cx-input" id="df-queue-search" placeholder="Search equipment, site, date, case ID..." oninput="onDfQueueSearch(this.value)" style="font-size:12px;height:32px" />
+
+              <div class="noc-mini-pills" style="flex-wrap:wrap">
+                <button class="noc-mini-pill active" onclick="setDfQueueFilter('ALL', this)">All</button>
+                <button class="noc-mini-pill" onclick="setDfQueueFilter('PENDING', this)">Pending</button>
+                <button class="noc-mini-pill" onclick="setDfQueueFilter('CONFIRMED_THEFT', this)">Theft</button>
+                <button class="noc-mini-pill" onclick="setDfQueueFilter('NIGHT', this)">S3 Night</button>
+                <button class="noc-mini-pill" onclick="setDfQueueFilter('REPEAT', this)">Repeat</button>
+              </div>
+
+              <div class="df-queue-list" id="df-queue-list"></div>
+            </aside>
+
+            <!-- Right Main Pane: Single-Screen Forensic Case File -->
+            <div class="df-workspace" id="df-case-workspace">
+              <div class="cx-card" style="padding:40px 24px;text-align:center;color:var(--cx-text-muted)">
+                Select any drain incident from the queue to inspect its forensic dossier...
+              </div>
+            </div>
+          </div>
+        </section>
+
       </main>
     </div>
   </div>
@@ -2527,6 +2784,9 @@
         if (document.getElementById("view-command").classList.contains("active")) {
           renderNocAsset(selectedAssetName);
         }
+        if (document.getElementById("view-drains")?.classList.contains("active") && typeof DF_STATE !== "undefined" && DF_STATE.forensicData && typeof renderForensicDropChart === "function") {
+          renderForensicDropChart(DF_STATE.forensicData);
+        }
         if (typeof syncMapThemeBasemap === "function") syncMapThemeBasemap();
       }
       lucide.createIcons();
@@ -2540,6 +2800,10 @@
       setTimeout(() => {
         Object.values(charts).forEach(ch => { if (ch && typeof ch.resize === "function") ch.resize(); });
         if (typeof MAP_STATE !== "undefined" && MAP_STATE.map) MAP_STATE.map.invalidateSize();
+        if (typeof DF_STATE !== "undefined") {
+          if (DF_STATE.chart && typeof DF_STATE.chart.resize === "function") DF_STATE.chart.resize();
+          if (DF_STATE.miniMap) DF_STATE.miniMap.invalidateSize();
+        }
       }, 220);
     }
 
@@ -2807,7 +3071,8 @@
     const PAGE_TITLES = {
       overview: "Fuel Analytics",
       command: "Equipment Sensor Command Center",
-      map: "Live Fleet Map & Tipper Trips"
+      map: "Live Fleet Map & Tipper Trips",
+      drains: "Drain Forensics & Traceability"
     };
 
     function scrollToFleetMatrix() {
@@ -2818,9 +3083,9 @@
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
-    function switchView(view, updateHash = true) {
+    function switchView(view, updateHash = true, skipAutoInit = false) {
       if (view === "fleet") { scrollToFleetMatrix(); return; }
-      if (!["overview", "command", "map"].includes(view)) view = "overview";
+      if (!["overview", "command", "map", "drains"].includes(view)) view = "overview";
       document.querySelectorAll(".view-section").forEach(s => s.classList.remove("active"));
       document.getElementById("view-" + view).classList.add("active");
       document.querySelectorAll(".nav-item").forEach(n => n.classList.toggle("active", n.dataset.view === view));
@@ -2861,6 +3126,11 @@
           if (typeof initMapView === "function") initMapView();
           setTimeout(() => { if (typeof MAP_STATE !== "undefined" && MAP_STATE.map) MAP_STATE.map.invalidateSize(); }, 220);
         });
+      } else if (view === "drains") {
+        filterBar.style.display = "none";
+        if (!skipAutoInit && typeof initDrainForensicsView === "function") {
+          requestAnimationFrame(() => initDrainForensicsView(null, null));
+        }
       } else {
         filterBar.style.display = "flex";
         if (scGrp) scGrp.style.display = "flex";
@@ -3271,6 +3541,12 @@
       const stbyPct = list.length ? (standbyCount / list.length) * 100 : 0;
       const offPct = Math.max(0, 100 - actPct - stbyPct);
       const worstDrain = allDrains[0];
+      window._cortexWorstDrain = worstDrain || null;
+      const navDrainsBadge = document.getElementById("nav-drains-badge");
+      if (navDrainsBadge) {
+        navDrainsBadge.textContent = drainCnt14d;
+        navDrainsBadge.style.display = drainCnt14d > 0 ? "inline-flex" : "none";
+      }
 
       const isINR = kpiUnit === "inr";
       const hourlyCost = avgRate * dieselRate;
@@ -3326,14 +3602,14 @@
           <div class="kpi-meta"><span>On-Hand: <strong style="color:var(--cx-text)">${isINR ? fmtINR(totalOnHand) : Math.round(totalOnHand).toLocaleString() + ' L'}</strong></span><span>·</span><span>${isINR ? Math.round(totalRefueled).toLocaleString() + ' L' : 'Net ' + (netBalance >= 0 ? '+' : '') + Math.round(netBalance).toLocaleString() + ' L'}</span></div>
         </div>
 
-        <div class="kpi-card clickable ${drainCnt14d > 0 ? 'alert-border' : ''}" onclick="openInCommandCenter('${(worstDrain ? worstDrain.vehicle : selectedAssetName).replace(/'/g, "\\'")}')">
+        <div class="kpi-card clickable ${drainCnt14d > 0 ? 'alert-border' : ''}" onclick="openDrainForensics(window._cortexWorstDrain ? { vehicle: window._cortexWorstDrain.vehicle, startTime: window._cortexWorstDrain.startTime, endTime: window._cortexWorstDrain.endTime, volume: window._cortexWorstDrain.volume, address: window._cortexWorstDrain.address } : null)" title="Open Drain Forensics &amp; Traceability">
           <div class="kpi-top">
             <div class="icon-chip chip-red"><i data-lucide="alert-triangle"></i></div>
             <span class="badge badge-${drainCnt14d > 0 ? 'negative' : 'positive'}">${drainCnt14d} Events (${rangeTag})</span>
           </div>
           <div class="kpi-val tabular" style="color:${drainCnt14d > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">${isINR ? fmtINR(drainVol14d) : drainVol14d.toFixed(1) + ' L'}</div>
           <div class="kpi-label">${isINR ? `Pilferage Loss (${rangeTag})` : `Pilferage / Drains (${rangeTag})`}</div>
-          <div class="kpi-meta" style="flex-wrap:nowrap;overflow:hidden"><strong style="color:var(--cx-red);flex-shrink:0">${isINR ? drainVol14d.toFixed(1) + ' L' : fmtINR(drainVol14d)}</strong><span>·</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${worstDrain ? worstDrain.vehicle : 'Zero drains'}</span></div>
+          <div class="kpi-meta" style="flex-wrap:nowrap;overflow:hidden"><strong style="color:var(--cx-red);flex-shrink:0">${isINR ? drainVol14d.toFixed(1) + ' L' : fmtINR(drainVol14d)}</strong><span>·</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${worstDrain ? worstDrain.vehicle + ' · Trace ↗' : 'Audit 30D ↗'}</span></div>
         </div>
 
         <div class="kpi-card clickable" onclick="switchView('fleet')">
@@ -3603,8 +3879,15 @@
       const feed = [...drains, ...refuels];
       document.getElementById("live-events-feed").innerHTML = feed.map(e => {
         const isD = String(e.event || "").toLowerCase().startsWith("drain");
+        const safeVeh = (e.vehicle || "").replace(/'/g, "\\'");
+        const safeSt = (e.startTime || "").replace(/'/g, "\\'");
+        const safeEn = (e.endTime || "").replace(/'/g, "\\'");
+        const safeAd = (e.address || "").replace(/'/g, "\\'");
+        const clickAct = isD
+          ? `openDrainForensics({ vehicle: '${safeVeh}', startTime: '${safeSt}', endTime: '${safeEn}', volume: ${Number(e.volume || 0)}, address: '${safeAd}' })`
+          : `openInCommandCenter('${safeVeh}')`;
         return `
-          <div class="feed-item" onclick="openInCommandCenter('${(e.vehicle || '').replace(/'/g, "\\'")}')">
+          <div class="feed-item" onclick="${clickAct}" title="${isD ? 'Open Drain Forensics Case File' : 'Inspect in Command Center'}">
             <div class="feed-main">
               <div class="feed-title">
                 <span class="badge badge-${isD ? 'negative' : 'positive'}">${isD ? 'DRAIN -' : 'REFUEL +'}${Number(e.volume || 0).toFixed(1)} L</span>
@@ -3612,7 +3895,7 @@
               </div>
               <div class="feed-sub">${e.startTime} · ${e.address || `${CLIENT_LABEL} Site`}</div>
             </div>
-            <span class="trust-link">→</span>
+            <span class="trust-link">${isD ? 'Forensics ↗' : '→'}</span>
           </div>`;
       }).join("") || `<div style="padding:18px;text-align:center;color:var(--cx-text-muted)">No events for current filter.</div>`;
 
@@ -3925,7 +4208,7 @@
             </td>
             <td class="num">${a.onHrs.toFixed(1)}h</td>
             <td class="num" style="font-weight:600">${a.avgHourlyConsumption.toFixed(1)}</td>
-            <td class="num" style="color:${a.drain14dVol > 0 ? 'var(--cx-red);font-weight:700' : 'var(--cx-text-faint)'}">${a.drain14dVol > 0 ? '-' + a.drain14dVol.toFixed(1) + ' L' : '0'}</td>
+            <td class="num">${a.drain14dVol > 0 ? `<button class="df-inline-btn mono" onclick="event.stopPropagation();openDrainForensics({ assetId: ${Number(a.id || 0)}, vehicle: '${a.name.replace(/'/g, "\\'")}' })" title="Trace drain forensics for ${a.name}">-${a.drain14dVol.toFixed(1)} L ↗</button>` : `<span style="color:var(--cx-text-faint)">0</span>`}</td>
             <td class="num" style="font-weight:600">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) : '—'}</td>
             <td class="num" style="color:var(--cx-text-muted)">${a.totalFuelConsumption > 0 ? Math.round(a.totalFuelConsumption * 2.68).toLocaleString() + ' kg' : '—'}</td>
             <td style="font-size:11.5px"><span class="mono">${a.recommendedCutoff || '—'}</span></td>
@@ -4400,14 +4683,24 @@
       document.getElementById("noc-events-tbody").innerHTML = a.events14d.map(e => {
         const isD = String(e.event || "").toLowerCase().startsWith("drain");
         const vol = Number(e.volume || 0);
+        const safeVeh = (a.name || "").replace(/'/g, "\\'");
+        const safeSt = (e.startTime || "").replace(/'/g, "\\'");
+        const safeEn = (e.endTime || "").replace(/'/g, "\\'");
+        const safeAd = (e.address || "").replace(/'/g, "\\'");
+        const dfCall = `openDrainForensics({ assetId: ${Number(a.id || 0)}, vehicle: '${safeVeh}', startTime: '${safeSt}', endTime: '${safeEn}', volume: ${vol}, address: '${safeAd}' })`;
         return `
-          <tr>
+          <tr class="${isD ? 'clickable' : ''}" ${isD ? `onclick="${dfCall}"` : ''}>
             <td class="mono">${e.startTime || '—'}</td>
             <td class="mono">${e.endTime || '—'}</td>
             <td><span class="badge badge-${isD ? 'negative' : 'positive'}">${e.event}</span></td>
             <td class="num" style="font-weight:700;color:${isD ? 'var(--cx-red)' : 'var(--cx-green)'}">${isD ? '-' : '+'}${vol.toFixed(1)} L</td>
             <td class="num">${fmtINR(vol)}</td>
-            <td style="color:var(--cx-text-muted);white-space:normal;min-width:220px">${e.address || 'Mine Operating Zone'}</td>
+            <td style="color:var(--cx-text-muted);white-space:normal;min-width:220px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <span>${e.address || 'Mine Operating Zone'}</span>
+                ${isD ? `<button class="df-inline-btn" onclick="event.stopPropagation();${dfCall}" title="Inspect ±30m packets, GPS pin &amp; verdict">Forensics ↗</button>` : ''}
+              </div>
+            </td>
           </tr>`;
       }).join("") || `<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No Refueling or Draining events in ${rangeLong} (${winTxt}) for this equipment.</td></tr>`;
 
@@ -5400,14 +5693,14 @@
         renderInitialSkeletons();
       }
 
-      // Restore active view from URL hash (#overview, #command, #map) & support Back/Forward
+      // Restore active view from URL hash (#overview, #command, #map, #drains) & support Back/Forward
       const initHashView = window.location.hash.replace(/^#/, "");
-      if (["overview", "command", "map"].includes(initHashView) && initHashView !== "overview") {
+      if (["overview", "command", "map", "drains"].includes(initHashView) && initHashView !== "overview") {
         switchView(initHashView, false);
       }
       window.addEventListener("hashchange", () => {
         const hv = window.location.hash.replace(/^#/, "") || "overview";
-        if (["overview", "command", "map"].includes(hv)) switchView(hv, false);
+        if (["overview", "command", "map", "drains"].includes(hv)) switchView(hv, false);
       });
 
       // Default Dashboard timeline to Today (1D) so managers immediately see today's refueling progress & burn!

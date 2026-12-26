@@ -1612,7 +1612,14 @@ function renderInsightsTab(d) {
 
     <div>
       <div style="font-size:12px;font-weight:600;color:var(--cx-text);margin-bottom:6px">Refuel &amp; Fuel Drop Points (${refuels.length} in shift)</div>
-      ${refuels.length ? refuels.map((rf) => `
+      ${refuels.length ? refuels.map((rf) => {
+        const safeVeh = String(d.asset?.name || "").replace(/'/g, "\\'");
+        const safeSt = String(rf.startTime || (d.date ? `${d.date} ${rf.timeIst || "00:00:00"}` : "")).replace(/'/g, "\\'");
+        const safeAd = String(rf.address || "").replace(/'/g, "\\'");
+        const dfBtn = rf.isDrain
+          ? `<button class="df-inline-btn" style="margin-left:4px" onclick="event.stopPropagation();if(typeof openDrainForensics==='function') openDrainForensics({ assetId: ${Number(d.asset?.id || 0)}, vehicle: '${safeVeh}', startTime: '${safeSt}', endTime: '${safeSt}', volume: ${Number(rf.volumeL || 0)}, address: '${safeAd}' })" title="Open Drain Forensics Case File">Forensics ↗</button>`
+          : "";
+        return `
         <div class="insight-row" onclick="flyToCoord(${rf.lat}, ${rf.lon}, 16)">
           <div class="insight-rank" style="background:${rf.isDrain ? "#FDEDEC;color:#D85850" : "#EAF8EF;color:#43A566"}">⛽</div>
           <div style="flex:1;min-width:0">
@@ -1620,9 +1627,17 @@ function renderInsightsTab(d) {
             <div style="font-size:10.5px;color:var(--cx-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${rf.address || (window.CORTEX_CLIENT_LABEL || "Site Area")}</div>
           </div>
           <div class="mono" style="font-size:12px;font-weight:700;color:${rf.isDrain ? "var(--cx-red)" : "var(--cx-green)"}">${rf.isDrain ? "-" : "+"}${rf.volumeL} L</div>
-        </div>
-      `).join("") : `<div style="font-size:11.5px;color:var(--cx-text-muted);padding:8px 0">No refuel events for this asset in this shift. Recent fleet refuels (${MAP_STATE.refuelOverview.length} in 48h):</div>` +
-        MAP_STATE.refuelOverview.slice(0, 5).map((rf) => `
+          ${dfBtn}
+        </div>`;
+      }).join("") : `<div style="font-size:11.5px;color:var(--cx-text-muted);padding:8px 0">No refuel events for this asset in this shift. Recent fleet refuels (${MAP_STATE.refuelOverview.length} in 48h):</div>` +
+        MAP_STATE.refuelOverview.slice(0, 5).map((rf) => {
+          const safeVeh = String(rf.vehicle || "").replace(/'/g, "\\'");
+          const safeSt = String(rf.startTime || "").replace(/'/g, "\\'");
+          const safeAd = String(rf.address || "").replace(/'/g, "\\'");
+          const dfBtn = rf.isDrain
+            ? `<button class="df-inline-btn" style="margin-left:4px" onclick="event.stopPropagation();if(typeof openDrainForensics==='function') openDrainForensics({ assetId: ${Number(rf.assetId || 0)}, vehicle: '${safeVeh}', startTime: '${safeSt}', endTime: '${safeSt}', volume: ${Number(rf.volumeL || 0)}, address: '${safeAd}' })" title="Open Drain Forensics Case File">Forensics ↗</button>`
+            : "";
+          return `
           <div class="insight-row" onclick="selectMapAsset(${rf.assetId}, true)">
             <div class="insight-rank" style="background:${rf.isDrain ? "#FDEDEC;color:#D85850" : "#EAF8EF;color:#43A566"}">⛽</div>
             <div style="flex:1;min-width:0">
@@ -1630,8 +1645,9 @@ function renderInsightsTab(d) {
               <div style="font-size:10.5px;color:var(--cx-text-muted)">${rf.startTime.slice(5, 16)} · ${rf.site}</div>
             </div>
             <div class="mono" style="font-size:11.5px;font-weight:700;color:${rf.isDrain ? "var(--cx-red)" : "var(--cx-green)"}">${rf.isDrain ? "-" : "+"}${rf.volumeL} L</div>
-          </div>
-        `).join("")}
+            ${dfBtn}
+          </div>`;
+        }).join("")}
     </div>
   `;
 }

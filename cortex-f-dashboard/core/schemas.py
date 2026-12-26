@@ -109,3 +109,19 @@ class TripFeedbackRequest(BaseModel):
     dumpZone: str = ""
     totalKm: float = 0.0
     cycleMin: float = 0.0
+
+
+class DrainCaseReviewRequest(BaseModel):
+    caseKey: str = Field(..., min_length=3, max_length=200)
+    assetId: int = Field(..., gt=0)
+    assetName: str = Field(default="", max_length=160)
+    startTime: str = Field(default="", max_length=40)
+    volumeL: float = Field(default=0.0, ge=0.0)
+    status: Literal[
+        "PENDING",
+        "CONFIRMED_THEFT",
+        "AUTHORIZED_TRANSFER",
+        "FALSE_ALARM_SLOSH",
+        "UNDER_INVESTIGATION",
+    ] = "UNDER_INVESTIGATION"
+    notes: str = Field(default="", max_length=1000)

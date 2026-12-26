@@ -28,7 +28,14 @@ if str(DASH_DIR) not in sys.path:
 from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
 from core.auth import AuthContext, require_auth  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
+from core.forensics import (  # noqa: E402
+    evaluate_drain_forensics,
+    make_case_display_id,
+    make_drain_case_key,
+    shift_from_clock,
+)
 from core.schemas import (  # noqa: E402
+    DrainCaseReviewRequest,
     GeofenceCreate,
     LoginRequest,
     MapTripsRequest,
@@ -36,7 +43,7 @@ from core.schemas import (  # noqa: E402
     TripFeedbackRequest,
     validate_date_window,
 )
-from core.storage import TenantGeofenceStore, TenantTripRepoStore  # noqa: E402
+from core.storage import TenantDrainCaseStore, TenantGeofenceStore, TenantTripRepoStore  # noqa: E402
 
 logger = logging.getLogger("cortex_f")
 
@@ -1378,9 +1385,11 @@ IST_TZ = timezone(timedelta(hours=5, minutes=30))
 RUNTIME_DIR = Path("/tmp") if os.getenv("VERCEL") else DASH_DIR
 CUSTOM_GF_FILE = RUNTIME_DIR / "custom_geofences.json"
 TRIP_REPO_FILE = RUNTIME_DIR / "trip_pattern_repo.json"
+DRAIN_CASES_FILE = RUNTIME_DIR / "drain_cases.json"
 
 GF_STORE = TenantGeofenceStore(CUSTOM_GF_FILE, legacy_owner="WCLAdmin")
 TRIP_REPO_STORE = TenantTripRepoStore(TRIP_REPO_FILE, legacy_owner="WCLAdmin")
+DRAIN_CASE_STORE = TenantDrainCaseStore(DRAIN_CASES_FILE)
 
 
 def _load_trip_repo(tenant: str) -> dict:
@@ -3011,6 +3020,503 @@ async def delete_ai_repo_pattern(pattern_id: str, auth: AuthContext = Depends(re
     return {"deleted": pattern_id, "stats": _repo_stats(repo)}
 
 
+@app.get("/api/cortex/drain-list")
+async def get_drain_list(
+    startDate: date = Query(..., description="YYYY-MM-DD"),
+    endDate: date = Query(..., description="YYYY-MM-DD"),
+    refresh: bool = Query(default=False),
+    auth: AuthContext = Depends(require_auth),
+):
+    """All fuel drain incidents in [startDate, endDate] enriched with shift, rate, repeat counts & case review."""
+    start_s, end_s = validate_date_window(startDate, endDate)
+    scope = auth.tenant
+    authorization = auth.authorization
+    cache_key = f"drain_list:{scope}:{start_s}:{end_s}"
+
+    async def _compute():
+        assets, evs_res = await asyncio.gather(
+            _get_omnicomm_assets(authorization, force_refresh=refresh),
+            client.request(
+                "GET",
+                "/omnicomm/fuel-events",
+                params={"startDate": start_s, "endDate": end_s},
+                incoming_auth=authorization,
+            ),
+            return_exceptions=True,
+        )
+        if isinstance(assets, HTTPException):
+            raise assets
+        if isinstance(evs_res, HTTPException):
+            raise evs_res
+        asset_list = assets if isinstance(assets, list) else []
+        ev_list = evs_res if isinstance(evs_res, list) else []
+
+        asset_by_key = {(a.get("name") or "").strip().upper(): a for a in asset_list if a.get("name")}
+        raw_drains = []
+        counts_by_veh: dict[str, int] = {}
+        for ev in ev_list:
+            if not isinstance(ev, dict):
+                continue
+            if not str(ev.get("event") or "").strip().lower().startswith("drain"):
+                continue
+            st_s = (ev.get("startTime") or ev.get("endTime") or "").strip()
+            en_s = (ev.get("endTime") or st_s).strip()
+            if not st_s or not (start_s <= st_s[:10] <= end_s):
+                continue
+            vol = round(abs(float(ev.get("volume") or 0.0)), 1)
+            if vol <= 0:
+                continue
+            veh = (ev.get("vehicle") or "").strip()
+            vk = veh.upper()
+            counts_by_veh[vk] = counts_by_veh.get(vk, 0) + 1
+            raw_drains.append((veh, vk, st_s, en_s, vol, (ev.get("address") or "").strip()))
+
+        incidents = []
+        for veh, vk, st_s, en_s, vol, addr in raw_drains:
+            am = asset_by_key.get(vk, {})
+            aid = am.get("id")
+            cm = CUTOFF_MAP.get(vk, {}) if auth.is_wcl else {}
+            dur_s = 120.0
+            try:
+                dt0 = datetime.strptime(st_s[:19], "%Y-%m-%d %H:%M:%S")
+                dt1 = datetime.strptime(en_s[:19], "%Y-%m-%d %H:%M:%S")
+                dur_s = max(30.0, (dt1 - dt0).total_seconds())
+            except Exception:
+                pass
+            sid, s_lbl = shift_from_clock(st_s)
+            ckey = make_drain_case_key(aid, veh, st_s, vol)
+            incidents.append({
+                "caseKey": ckey,
+                "caseId": make_case_display_id(aid, st_s),
+                "assetId": aid,
+                "vehicle": am.get("name") or veh,
+                "site": (am.get("siteName") or "Unassigned").strip(),
+                "assetClass": (am.get("assetClassName") or "Equipment").strip(),
+                "imei": cm.get("IMEI", "") or (am.get("imeiNumber") or ""),
+                "startTime": st_s,
+                "endTime": en_s,
+                "date": st_s[:10],
+                "timeClock": st_s[11:19] if len(st_s) >= 19 else st_s[11:16],
+                "endClock": en_s[11:19] if len(en_s) >= 19 else en_s[11:16],
+                "shift": sid,
+                "shiftLabel": s_lbl,
+                "durationSec": round(dur_s, 1),
+                "volumeL": vol,
+                "drainRateLhr": round(vol / (dur_s / 3600.0), 1),
+                "address": addr,
+                "repeatCount": counts_by_veh.get(vk, 1),
+            })
+
+        incidents.sort(key=lambda x: x["startTime"], reverse=True)
+        return {
+            "dateRange": {"start": start_s, "end": end_s},
+            "incidents": incidents,
+        }
+
+    try:
+        base, from_cache = await _CACHE.coalesce(cache_key, _compute, ttl=60.0, refresh=refresh)
+        reviews = DRAIN_CASE_STORE.list_for(scope)
+        enriched = []
+        for inc in base["incidents"]:
+            rev = reviews.get(inc["caseKey"])
+            enriched.append({
+                **inc,
+                "caseStatus": rev["status"] if rev else "PENDING",
+                "caseReview": rev,
+            })
+        repeat_assets = len({x["vehicle"].upper() for x in enriched if x["repeatCount"] >= 2})
+        return {
+            "dateRange": base["dateRange"],
+            "summary": {
+                "totalDrains": len(enriched),
+                "totalVolumeL": round(sum(x["volumeL"] for x in enriched), 1),
+                "repeatAssetsCount": repeat_assets,
+                "nightShiftCount": sum(1 for x in enriched if x["shift"] == "S3"),
+                "unreviewedCount": sum(1 for x in enriched if x["caseStatus"] == "PENDING"),
+                "confirmedTheftCount": sum(1 for x in enriched if x["caseStatus"] == "CONFIRMED_THEFT"),
+            },
+            "incidents": enriched,
+            "fromCache": from_cache,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"drain-list error: {exc}") from exc
+
+
+@app.get("/api/cortex/drain-forensics")
+async def get_drain_forensics(
+    assetId: int = Query(..., gt=0),
+    startTime: str = Query(..., description="YYYY-MM-DD HH:MM:SS (IST)"),
+    endTime: str = Query(..., description="YYYY-MM-DD HH:MM:SS (IST)"),
+    volume: float = Query(..., gt=0),
+    address: str = Query(default=""),
+    vehicle: str = Query(default=""),
+    windowMin: int = Query(default=30, ge=10, le=60),
+    auth: AuthContext = Depends(require_auth),
+):
+    """Complete single-incident forensic dossier: ±30m un-downsampled packets, GPS pin & trail, geofence, 30d repeat history, and AI Pilferage vs. Slosh verdict."""
+    scope = auth.tenant
+    authorization = auth.authorization
+    try:
+        dt_st = datetime.strptime(startTime.strip()[:19], "%Y-%m-%d %H:%M:%S")
+        dt_en = datetime.strptime(endTime.strip()[:19], "%Y-%m-%d %H:%M:%S")
+        if dt_en < dt_st:
+            dt_en = dt_st + timedelta(minutes=2)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="startTime and endTime must be YYYY-MM-DD HH:MM:SS") from exc
+
+    st_norm = dt_st.strftime("%Y-%m-%d %H:%M:%S")
+    en_norm = dt_en.strftime("%Y-%m-%d %H:%M:%S")
+    cache_key = f"drain_for:{scope}:{assetId}:{st_norm}:{en_norm}:{volume:.1f}:{windowMin}"
+
+    async def _compute():
+        pad_m = windowMin + 15
+        # Shift startDateTime by -5h30m for Cognecto /omnicomm/chartData UTC offset
+        q_st = (dt_st - timedelta(minutes=pad_m) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+        q_en = (dt_en + timedelta(minutes=pad_m)).strftime("%Y-%m-%d %H:%M:%S")
+
+        # GPS playback dates (include adjacent day if incident is near midnight)
+        gps_dates = {dt_st.date().isoformat(), dt_en.date().isoformat()}
+        if dt_st.hour == 0 and dt_st.minute < 50:
+            gps_dates.add((dt_st.date() - timedelta(days=1)).isoformat())
+        if dt_en.hour == 23 and dt_en.minute > 10:
+            gps_dates.add((dt_en.date() + timedelta(days=1)).isoformat())
+
+        now_ist_date = datetime.now(IST_TZ).date()
+        rep_start = (dt_st.date() - timedelta(days=29)).isoformat()
+        rep_end = min(now_ist_date, dt_st.date() + timedelta(days=7)).isoformat()
+
+        assets_all, sites = await _get_all_assets_and_sites(authorization)
+        asset_info = next((a for a in assets_all if a.get("id") == assetId), {})
+        asset_name = (asset_info.get("name") or vehicle or f"Asset {assetId}").strip()
+        site_name = (asset_info.get("siteName") or "Site").strip()
+        asset_class = (asset_info.get("assetClassName") or "Equipment").strip()
+        cm = CUTOFF_MAP.get(asset_name.upper(), {}) if auth.is_wcl else {}
+        imei = cm.get("IMEI", "") or (asset_info.get("imeiNumber") or "")
+        sids_csv = ",".join(str(s["id"]) for s in sites if isinstance(s, dict) and s.get("id"))
+
+        pb_tasks = [_get_raw_playback(assetId, d, authorization) for d in sorted(gps_dates)]
+        chart_res, pb_res, beta_gfs, rep_evs = await asyncio.gather(
+            client.request(
+                "POST",
+                "/omnicomm/chartData",
+                json_body={
+                    "parameter": "Fuel Tank (in ltr)",
+                    "status": "Normal",
+                    "startDateTime": q_st,
+                    "endDateTime": q_en,
+                    "assetIds": [assetId],
+                },
+                incoming_auth=authorization,
+            ),
+            asyncio.gather(*pb_tasks, return_exceptions=True),
+            _get_beta_geofences(sids_csv, authorization),
+            client.request(
+                "GET",
+                "/omnicomm/fuel-events",
+                params={"startDate": rep_start, "endDate": rep_end},
+                incoming_auth=authorization,
+            ),
+            return_exceptions=True,
+        )
+        for r_obj in (chart_res, beta_gfs, rep_evs):
+            if isinstance(r_obj, HTTPException) and r_obj.status_code == 401:
+                raise r_obj
+
+        all_gfs = (beta_gfs if isinstance(beta_gfs, list) else []) + _load_custom_geofences(scope)
+
+        # IST wall-clock stored as UTC epoch ms (matches chartData basis)
+        st_ms = int(dt_st.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        en_ms = int(dt_en.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        win_lo = st_ms - windowMin * 60_000
+        win_hi = en_ms + windowMin * 60_000
+
+        entry = None
+        if isinstance(chart_res, dict) and chart_res:
+            entry = chart_res if "canData" in chart_res else next(iter(chart_res.values()))
+        raw_can_in = (entry.get("canData") or []) if isinstance(entry, dict) else []
+        raw_ign_in = (entry.get("ignitionData") or []) if isinstance(entry, dict) else []
+
+        raw_can = sorted(
+            [(int(float(p[0])), float(p[1])) for p in raw_can_in if isinstance(p, (list, tuple)) and len(p) >= 2 and win_lo <= float(p[0]) <= win_hi],
+            key=lambda x: x[0],
+        )
+        raw_ign = sorted(
+            [(int(float(p[0])), int(float(p[1]) > 0)) for p in raw_ign_in if isinstance(p, (list, tuple)) and len(p) >= 2 and (win_lo - 12 * 3600_000) <= float(p[0]) <= win_hi],
+            key=lambda x: x[0],
+        )
+        ign_ts = [p[0] for p in raw_ign]
+
+        # Normalize GPS packets onto the same IST-wall-clock-as-UTC-ms timeline
+        gps_raw = []
+        if isinstance(pb_res, list):
+            for part in pb_res:
+                if isinstance(part, list):
+                    gps_raw.extend(part)
+
+        gps_pts = []
+        seen_g = set()
+        for g in gps_raw:
+            if not isinstance(g, dict):
+                continue
+            dt_u = _parse_iso_utc(g.get("timestamp") or "")
+            if dt_u is None:
+                continue
+            g_ms = int((dt_u.timestamp() + 19800.0) * 1000.0)
+            if g_ms < (win_lo - 10 * 60_000) or g_ms > (win_hi + 10 * 60_000) or g_ms in seen_g:
+                continue
+            seen_g.add(g_ms)
+            try:
+                lat_f = round(float(g["latitude"]), 6) if g.get("latitude") is not None else None
+                lon_f = round(float(g["longitude"]), 6) if g.get("longitude") is not None else None
+            except Exception:
+                lat_f, lon_f = None, None
+            if lat_f is None or lon_f is None or (abs(lat_f) < 0.1 and abs(lon_f) < 0.1):
+                continue
+            try:
+                alt_f = round(float(g["altitude"]), 1) if g.get("altitude") is not None else None
+            except Exception:
+                alt_f = None
+            try:
+                spd_raw = float(g["latestSpeed"]) if g.get("latestSpeed") is not None else None
+            except Exception:
+                spd_raw = None
+            gps_pts.append({
+                "ms": g_ms,
+                "lat": lat_f,
+                "lon": lon_f,
+                "alt": alt_f,
+                "status": (g.get("vehicleStatus") or "").strip().upper() or None,
+                "speed": spd_raw,
+            })
+        gps_pts.sort(key=lambda x: x["ms"])
+        for i in range(len(gps_pts)):
+            if gps_pts[i]["speed"] is not None:
+                gps_pts[i]["speed"] = round(gps_pts[i]["speed"], 1)
+                continue
+            if i == 0:
+                gps_pts[i]["speed"] = 0.0
+                continue
+            prev, cur = gps_pts[i - 1], gps_pts[i]
+            dt_s = (cur["ms"] - prev["ms"]) / 1000.0
+            if 2.0 <= dt_s <= 600.0:
+                kph = (_haversine_m(prev["lat"], prev["lon"], cur["lat"], cur["lon"]) / dt_s) * 3.6
+                gps_pts[i]["speed"] = round(kph if kph <= 110.0 else 0.0, 1)
+            else:
+                gps_pts[i]["speed"] = 0.0
+        gps_ts = [g["ms"] for g in gps_pts]
+
+        def _match_ign(ts_ms: int):
+            if not ign_ts:
+                return None
+            idx = bisect_left(ign_ts, ts_ms)
+            if idx < len(ign_ts) and ign_ts[idx] == ts_ms:
+                return raw_ign[idx][1]
+            return raw_ign[idx - 1][1] if idx > 0 else None
+
+        def _match_gps(ts_ms: int, max_ms: int = 180_000):
+            if not gps_ts:
+                return None, None
+            idx = bisect_left(gps_ts, ts_ms)
+            best, best_diff = None, max_ms + 1
+            for cand in (idx - 1, idx):
+                if 0 <= cand < len(gps_ts):
+                    diff = abs(gps_ts[cand] - ts_ms)
+                    if diff < best_diff:
+                        best_diff, best = diff, gps_pts[cand]
+            return (best, round(best_diff / 1000.0, 1)) if best else (None, None)
+
+        packets = []
+        prev_ms, prev_fuel = None, None
+        for seq_i, (ts_ms, fuel_val) in enumerate(raw_can, 1):
+            fuel_r = round(fuel_val, 2)
+            delta_l = round(fuel_r - prev_fuel, 2) if prev_fuel is not None else 0.0
+            dt_sec = round((ts_ms - prev_ms) / 1000.0, 1) if prev_ms is not None else 0.0
+            rate_lhr = None
+            if dt_sec >= 15.0 and delta_l < -0.1:
+                r_calc = (-delta_l / (dt_sec / 3600.0))
+                if r_calc <= 1200.0:
+                    rate_lhr = round(r_calc, 1)
+            if ts_ms < st_ms - 30_000:
+                phase = "pre"
+            elif ts_ms <= en_ms + 30_000:
+                phase = "drain"
+            else:
+                phase = "post"
+            g_pkt, g_lag = _match_gps(ts_ms)
+            ts_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            packets.append({
+                "seq": seq_i,
+                "tsMs": ts_ms,
+                "ts": ts_str,
+                "clock": ts_str[11:19],
+                "phase": phase,
+                "fuelL": fuel_r,
+                "deltaL": delta_l,
+                "dtSec": dt_sec,
+                "rateLhr": rate_lhr,
+                "ign": _match_ign(ts_ms),
+                "status": g_pkt["status"] if g_pkt else None,
+                "speedKph": g_pkt["speed"] if g_pkt else None,
+                "lat": g_pkt["lat"] if g_pkt else None,
+                "lon": g_pkt["lon"] if g_pkt else None,
+                "alt": g_pkt["alt"] if g_pkt else None,
+                "gpsLagSec": g_lag,
+            })
+            prev_ms, prev_fuel = ts_ms, fuel_r
+
+        # Snap exact drain GPS location & ±15 min trail
+        pin_g, pin_lag = _match_gps(st_ms, max_ms=900_000)
+        inside_gf = None
+        gf_name = None
+        nearby_gfs = []
+        if pin_g:
+            for g in all_gfs:
+                if _point_in_geofence(pin_g["lat"], pin_g["lon"], g):
+                    inside_gf = True
+                    gf_name = g["name"]
+                    nearby_gfs.append(g)
+                elif g.get("center") and len(g["center"]) == 2:
+                    if _haversine_m(pin_g["lat"], pin_g["lon"], g["center"][0], g["center"][1]) <= 2500:
+                        nearby_gfs.append(g)
+            if inside_gf is None and all_gfs:
+                inside_gf = False
+
+        trail_coords = [
+            [g["lat"], g["lon"]]
+            for g in gps_pts
+            if (st_ms - 15 * 60_000) <= g["ms"] <= (en_ms + 15 * 60_000)
+        ]
+        if len(trail_coords) > 120:
+            step = max(1, len(trail_coords) // 120)
+            trail_coords = trail_coords[::step]
+
+        sid, s_lbl = shift_from_clock(st_norm)
+        forensics = evaluate_drain_forensics(
+            packets=packets,
+            start_ms=st_ms,
+            end_ms=en_ms,
+            reported_volume_l=volume,
+            shift_id=sid,
+            inside_geofence=inside_gf,
+            geofence_name=gf_name,
+        )
+
+        # Ignition transitions inside window for chart vertical markers
+        ign_markers = extract_ign_transitions([[p[0], p[1]] for p in raw_ign if win_lo <= p[0] <= win_hi])
+
+        # Repeat-offender 30-day history on this exact asset
+        repeat_history = []
+        if isinstance(rep_evs, list):
+            for ev in rep_evs:
+                if not isinstance(ev, dict):
+                    continue
+                if not str(ev.get("event") or "").strip().lower().startswith("drain"):
+                    continue
+                if (ev.get("vehicle") or "").strip().upper() != asset_name.upper():
+                    continue
+                r_st = (ev.get("startTime") or ev.get("endTime") or "").strip()
+                r_en = (ev.get("endTime") or r_st).strip()
+                r_vol = round(abs(float(ev.get("volume") or 0.0)), 1)
+                if r_vol <= 0 or not r_st:
+                    continue
+                r_sid, _ = shift_from_clock(r_st)
+                repeat_history.append({
+                    "caseKey": make_drain_case_key(assetId, asset_name, r_st, r_vol),
+                    "startTime": r_st,
+                    "endTime": r_en,
+                    "date": r_st[:10],
+                    "clock": r_st[11:16],
+                    "shift": r_sid,
+                    "volumeL": r_vol,
+                    "address": (ev.get("address") or "").strip(),
+                    "isCurrent": r_st[:19] == st_norm,
+                })
+            repeat_history.sort(key=lambda x: x["startTime"], reverse=True)
+
+        ckey = make_drain_case_key(assetId, asset_name, st_norm, volume)
+        return {
+            "incident": {
+                "caseKey": ckey,
+                "caseId": make_case_display_id(assetId, st_norm),
+                "assetId": assetId,
+                "vehicle": asset_name,
+                "site": site_name,
+                "assetClass": asset_class,
+                "imei": imei,
+                "startTime": st_norm,
+                "endTime": en_norm,
+                "startMs": st_ms,
+                "endMs": en_ms,
+                "date": st_norm[:10],
+                "shift": sid,
+                "shiftLabel": s_lbl,
+                "volumeL": round(abs(volume), 1),
+                "address": address,
+            },
+            "forensics": forensics,
+            "geo": {
+                "hasGps": bool(pin_g),
+                "lat": pin_g["lat"] if pin_g else None,
+                "lon": pin_g["lon"] if pin_g else None,
+                "alt": pin_g["alt"] if pin_g else None,
+                "gpsLagSec": pin_lag,
+                "insideGeofence": inside_gf,
+                "geofenceName": gf_name,
+                "trailCoords": trail_coords,
+                "nearbyGeofences": nearby_gfs[:12],
+            },
+            "repeatHistory": {
+                "count30d": len(repeat_history),
+                "totalVolume30dL": round(sum(x["volumeL"] for x in repeat_history), 1),
+                "events": repeat_history,
+            },
+            "ignTransitions": ign_markers,
+            "packets": packets,
+        }
+
+    try:
+        data, from_cache = await _CACHE.coalesce(cache_key, _compute, ttl=300.0)
+        ckey = data["incident"]["caseKey"]
+        review = DRAIN_CASE_STORE.get_for(scope, ckey)
+        return {
+            **data,
+            "caseStatus": review["status"] if review else "PENDING",
+            "caseReview": review,
+            "fromCache": from_cache,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"drain-forensics error: {exc}") from exc
+
+
+@app.get("/api/cortex/drain-cases")
+async def list_drain_cases(auth: AuthContext = Depends(require_auth)):
+    return {"cases": DRAIN_CASE_STORE.list_for(auth.tenant)}
+
+
+@app.post("/api/cortex/drain-cases")
+async def save_drain_case_review(body: DrainCaseReviewRequest, auth: AuthContext = Depends(require_auth)):
+    """Save supervisor investigation verdict & notes for a specific drain incident (strictly tenant-scoped)."""
+    saved = DRAIN_CASE_STORE.upsert_for(
+        auth.tenant,
+        body.caseKey,
+        {
+            "assetId": body.assetId,
+            "assetName": body.assetName.strip(),
+            "startTime": body.startTime.strip(),
+            "volumeL": body.volumeL,
+            "status": body.status,
+            "notes": body.notes.strip(),
+            "reviewedBy": auth.tenant,
+            "reviewedAtIst": datetime.now(IST_TZ).strftime("%d %b %Y · %H:%M IST"),
+        },
+    )
+    return {"review": saved}
+
+
 @app.get("/health")
 async def health():
     return {
@@ -3030,6 +3536,11 @@ async def favicon():
 @app.get("/map_module.js")
 async def map_module_js():
     return FileResponse(DASH_DIR / "map_module.js", media_type="application/javascript")
+
+
+@app.get("/drain_forensics.js")
+async def drain_forensics_js():
+    return FileResponse(DASH_DIR / "drain_forensics.js", media_type="application/javascript")
 
 
 @app.get("/login")

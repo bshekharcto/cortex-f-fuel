@@ -20,7 +20,8 @@ if str(DASH) not in sys.path:
 
 from app.main import app as vercel_app  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
-from core.storage import TenantGeofenceStore, TenantTripRepoStore  # noqa: E402
+from core.forensics import evaluate_drain_forensics, make_drain_case_key, shift_from_clock  # noqa: E402
+from core.storage import TenantDrainCaseStore, TenantGeofenceStore, TenantTripRepoStore  # noqa: E402
 
 
 def _make_jwt(username: str, exp_offset_sec: int = 3600) -> str:
@@ -43,8 +44,9 @@ def test_vercel_entrypoint_and_health_and_timing_header():
 
 def test_p0_public_wcl_dump_and_backend_files_blocked():
     tc = TestClient(vercel_app)
-    for blocked in ("/wcl_live_data.js", "/server.py", "/custom_geofences.json"):
+    for blocked in ("/wcl_live_data.js", "/server.py", "/custom_geofences.json", "/drain_cases.json"):
         assert tc.get(blocked).status_code == 404, f"{blocked} must not be publicly served"
+    assert tc.get("/drain_forensics.js").status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -57,6 +59,9 @@ def test_p0_public_wcl_dump_and_backend_files_blocked():
         ("GET", "/api/cortex/map-fleet"),
         ("GET", "/api/cortex/map-geofences"),
         ("GET", "/api/cortex/ai-trips/repo"),
+        ("GET", "/api/cortex/drain-list?startDate=2026-12-01&endDate=2026-12-26"),
+        ("GET", "/api/cortex/drain-forensics?assetId=19068&startTime=2026-12-20%2003:01:08"),
+        ("GET", "/api/cortex/drain-cases"),
     ],
 )
 def test_p0_unauthenticated_and_expired_requests_rejected_401(method, path):
@@ -106,6 +111,14 @@ def test_p2_pydantic_and_date_window_validation():
         headers=hdr,
     )
     assert r5.status_code == 422
+
+    # Invalid drain case verdict status -> 422
+    r6 = tc.post(
+        "/api/cortex/drain-cases",
+        json={"caseKey": "19068|2026-12-20 03:01", "status": "BOGUS_VERDICT"},
+        headers=hdr,
+    )
+    assert r6.status_code == 422
 
 
 def test_p0_tenant_storage_isolation_and_legacy_migration(tmp_path):
@@ -172,3 +185,60 @@ def test_p1_bounded_ttl_cache_lru_and_coalescing():
         assert cache.get("deg_key") is None
 
     asyncio.run(run_degraded())
+
+
+def test_drain_forensics_engine_pilferage_vs_slosh_and_tenant_case_store(tmp_path):
+    # 1. Classic Night Pilferage: parked, IGN OFF, 24.6L drop in 4.5 min, zero recovery after 30 min, outside geofence
+    start_ms = 1_797_735_668_000
+    end_ms = start_ms + 270_000  # 4m30s -> ~328 L/hr
+    theft_pkts = [
+        {"tsMs": start_ms - 180_000, "fuelL": 620.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": start_ms - 60_000, "fuelL": 619.8, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": start_ms + 30_000, "fuelL": 612.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": start_ms + 150_000, "fuelL": 602.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": end_ms, "fuelL": 595.2, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": end_ms + 300_000, "fuelL": 595.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": end_ms + 900_000, "fuelL": 595.1, "ign": 0, "speedKph": 0.0, "status": "N"},
+        {"tsMs": end_ms + 1_500_000, "fuelL": 595.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+    ]
+    res_theft = evaluate_drain_forensics(
+        packets=theft_pkts,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        reported_volume_l=24.6,
+        shift_id=shift_from_clock("2026-12-20 03:01:08")[0],
+        inside_geofence=False,
+    )
+    assert res_theft["verdict"] == "HIGH_CONFIDENCE_PILFERAGE"
+    assert res_theft["confidencePct"] >= 75
+    assert res_theft["recoveryPct"] is not None and res_theft["recoveryPct"] < 10.0
+
+    # 2. Classic Slope/Slosh False Alarm: moving 18 km/h, IGN ON, daytime S1, recovers +90% within 15 min
+    slosh_pkts = [
+        {"tsMs": start_ms - 120_000, "fuelL": 450.0, "ign": 1, "speedKph": 16.0, "status": "A"},
+        {"tsMs": start_ms - 30_000, "fuelL": 449.5, "ign": 1, "speedKph": 18.0, "status": "A"},
+        {"tsMs": start_ms + 60_000, "fuelL": 438.0, "ign": 1, "speedKph": 19.5, "status": "A"},
+        {"tsMs": end_ms, "fuelL": 432.0, "ign": 1, "speedKph": 17.0, "status": "A"},
+        {"tsMs": end_ms + 420_000, "fuelL": 447.5, "ign": 1, "speedKph": 15.0, "status": "A"},
+        {"tsMs": end_ms + 900_000, "fuelL": 448.2, "ign": 1, "speedKph": 14.0, "status": "A"},
+    ]
+    res_slosh = evaluate_drain_forensics(
+        packets=slosh_pkts,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        reported_volume_l=17.5,
+        shift_id=shift_from_clock("2026-12-20 11:15:00")[0],
+        inside_geofence=True,
+        geofence_name="NLOC Pit",
+    )
+    assert res_slosh["verdict"] == "LIKELY_SLOSH_OR_TILT"
+    assert res_slosh["recoveryPct"] is not None and res_slosh["recoveryPct"] >= 80.0
+
+    # 3. TenantDrainCaseStore strict isolation
+    case_file = tmp_path / "drain_cases.json"
+    store = TenantDrainCaseStore(case_file)
+    ck = make_drain_case_key(19068, "HYDRAULIC EXCAVATOR-10233", "2026-12-20 03:01:08", 24.6)
+    store.upsert_for("WCLAdmin", ck, {"status": "CONFIRMED_THEFT", "notes": "Broken fuel cap seal", "reviewedBy": "WCLAdmin"})
+    assert store.get_for("WCLAdmin", ck)["status"] == "CONFIRMED_THEFT"
+    assert store.get_for("FortuneStonesAdmin", ck) is None
+    assert store.list_for("FortuneStonesAdmin") == {}

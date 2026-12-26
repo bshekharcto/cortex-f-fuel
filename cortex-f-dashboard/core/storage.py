@@ -123,3 +123,36 @@ class TenantTripRepoStore:
             "tripFeedback": repo.get("tripFeedback") or [],
         }
         _atomic_write_json(self.file_path, all_data)
+
+
+class TenantDrainCaseStore:
+    """Strictly isolates drain investigation verdicts & supervisor notes per authenticated tenant."""
+
+    def __init__(self, file_path: Path) -> None:
+        self.file_path = file_path
+
+    def _read_all(self) -> dict[str, dict[str, dict]]:
+        if not self.file_path.exists():
+            return {}
+        try:
+            raw = json.loads(self.file_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {k: v for k, v in raw.items() if isinstance(v, dict)}
+        except Exception:
+            pass
+        return {}
+
+    def list_for(self, tenant: str) -> dict[str, dict]:
+        return dict(self._read_all().get(_tenant_key(tenant), {}))
+
+    def get_for(self, tenant: str, case_key: str) -> dict | None:
+        return self.list_for(tenant).get(case_key)
+
+    def upsert_for(self, tenant: str, case_key: str, review: dict) -> dict:
+        tk = _tenant_key(tenant)
+        all_data = self._read_all()
+        bucket = all_data.setdefault(tk, {})
+        saved = {**review, "caseKey": case_key, "tenant": tk}
+        bucket[case_key] = saved
+        _atomic_write_json(self.file_path, all_data)
+        return saved
