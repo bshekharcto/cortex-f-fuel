@@ -863,13 +863,17 @@ async def get_raw_packets(
 
 
 @app.get("/api/cortex/tv-monitor")
-async def get_tv_monitor(authorization: str | None = Header(default=None)):
-    """Live 3-Shift Office TV Wallboard feed (cached 60s)."""
+async def get_tv_monitor(
+    refresh: bool = Query(default=False, description="Bypass 60s cache and fetch fresh upstream data"),
+    authorization: str | None = Header(default=None),
+):
+    """Live 3-Shift Office TV Wallboard feed (cached 60s unless refresh=1)."""
     scope = _auth_scope(authorization)
     cache_key = f"tv_monitor_live:{scope}"
-    item = _CACHE.get(cache_key)
-    if item and (time.time() - item[0]) < 60:
-        return {**item[1], "fromCache": True}
+    if not refresh:
+        item = _CACHE.get(cache_key)
+        if item and (time.time() - item[0]) < 60:
+            return {**item[1], "fromCache": True}
 
     try:
         from datetime import timedelta
@@ -881,7 +885,7 @@ async def get_tv_monitor(authorization: str | None = Header(default=None)):
         yest_str = (now_ist - timedelta(days=1)).strftime("%Y-%m-%d")
         start_3d = (now_ist - timedelta(days=2)).strftime("%Y-%m-%d")
 
-        assets = await _get_omnicomm_assets(authorization)
+        assets = await _get_omnicomm_assets(authorization, force_refresh=refresh)
         asset_ids = [a["id"] for a in assets if a.get("id")]
         asset_meta = {(a.get("name") or "").strip(): a for a in assets}
 

@@ -383,7 +383,7 @@
 
       <div class="tv-actions">
         <span class="tv-rate-chip mono" id="tv-rate-chip">₹98.38/L</span>
-        <button class="tv-btn icon-only" onclick="loadTvData(true)" title="Refresh live telemetry" aria-label="Refresh"><i data-lucide="refresh-cw"></i></button>
+        <button class="tv-btn icon-only" onclick="loadTvData(true, true)" title="Force refresh live telemetry" aria-label="Refresh"><i data-lucide="refresh-cw"></i></button>
         <button class="tv-btn icon-only" id="tv-theme-btn" onclick="toggleTvTheme()" title="Switch Light / Dark theme" aria-label="Switch theme"><i data-lucide="sun"></i></button>
         <button class="tv-btn icon-only primary" id="tv-fs-btn" onclick="toggleFullscreen()" title="Toggle Full Screen" aria-label="Toggle Full Screen"><i data-lucide="maximize-2"></i></button>
         <a class="tv-btn icon-only" href="/" title="Back to Fuel Analytics" aria-label="Back to Fuel Analytics"><i data-lucide="bar-chart-3"></i></a>
@@ -571,7 +571,7 @@
       document.getElementById("tv-refresh-pill").textContent = `Sync ${countdown}s`;
     }
 
-    async function loadTvData(showOverlay = false) {
+    async function loadTvData(showOverlay = false, forceRefresh = false) {
       const tok = localStorage.getItem("cortex_f_token");
       const exp = Number(localStorage.getItem("cortex_f_token_exp") || "0");
       if (!tok || (exp && exp * 1000 <= Date.now() + 15000)) {
@@ -582,7 +582,8 @@
       document.getElementById("tv-rate-chip").textContent = `₹${dieselRate.toFixed(2)}/L`;
       if (showOverlay) document.getElementById("tv-loading").classList.remove("hidden");
       try {
-        const res = await fetch("/api/cortex/tv-monitor", { headers: { Authorization: `Bearer ${tok}` } });
+        const url = forceRefresh ? "/api/cortex/tv-monitor?refresh=1" : "/api/cortex/tv-monitor";
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${tok}` } });
         if (res.status === 401) {
           localStorage.removeItem("cortex_f_token");
           window.location.replace("/login?next=/tv");
