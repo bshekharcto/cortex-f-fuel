@@ -23,11 +23,11 @@ const DF_STATE = {
 };
 
 const CASE_STATUS_META = {
-  PENDING: { label: "Pending Review", cls: "badge-warning" },
-  UNDER_INVESTIGATION: { label: "Investigating", cls: "badge-indigo" },
-  CONFIRMED_THEFT: { label: "Confirmed Theft", cls: "badge-negative" },
-  AUTHORIZED_TRANSFER: { label: "Authorized Transfer", cls: "badge-teal" },
-  FALSE_ALARM_SLOSH: { label: "Slosh / False Alarm", cls: "badge-neutral" },
+  PENDING: { label: "Pending", cls: "badge-neutral", dot: "pending" },
+  UNDER_INVESTIGATION: { label: "Investigating", cls: "badge-indigo", dot: "investigating" },
+  CONFIRMED_THEFT: { label: "Confirmed Theft", cls: "badge-negative", dot: "theft" },
+  AUTHORIZED_TRANSFER: { label: "Authorized", cls: "badge-teal", dot: "authorized" },
+  FALSE_ALARM_SLOSH: { label: "Slosh / False", cls: "badge-neutral", dot: "slosh" },
 };
 
 function _dfToast(msg, tone = "info") {
@@ -187,11 +187,11 @@ function renderDrainQueueKpis() {
   const sm = DF_STATE.summary || {};
   el.innerHTML = `
     <div class="df-mini-kpi">
-      <div class="v" style="color:${(sm.totalDrains || 0) > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">${sm.totalDrains || 0}</div>
+      <div class="v">${sm.totalDrains || 0}</div>
       <div class="l">Drains</div>
     </div>
     <div class="df-mini-kpi">
-      <div class="v" style="color:var(--cx-red)">${(sm.totalVolumeL || 0).toFixed(1)} L</div>
+      <div class="v">${(sm.totalVolumeL || 0).toFixed(1)} L</div>
       <div class="l">Lost</div>
     </div>
     <div class="df-mini-kpi">
@@ -199,7 +199,7 @@ function renderDrainQueueKpis() {
       <div class="l">Est. Loss</div>
     </div>
     <div class="df-mini-kpi">
-      <div class="v" style="color:var(--cx-orange)">${sm.unreviewedCount || 0}</div>
+      <div class="v">${sm.unreviewedCount || 0}</div>
       <div class="l">Pending</div>
     </div>
   `;
@@ -240,8 +240,8 @@ function renderDrainQueueList() {
     .map((inc) => {
       const act = inc.caseKey === DF_STATE.selectedCaseKey;
       const stMeta = CASE_STATUS_META[inc.caseStatus] || CASE_STATUS_META.PENDING;
-      const repTag = inc.repeatCount >= 2 ? `<span class="badge badge-negative" title="Repeat drain equipment">${inc.repeatCount}× repeat</span>` : "";
-      const nightTag = inc.shift === "S3" ? `<span class="badge badge-purple">S3 Night</span>` : `<span class="badge badge-neutral">${inc.shift}</span>`;
+      const shiftTxt = inc.shift === "S3" ? "S3 Night" : inc.shift;
+      const repTxt = inc.repeatCount >= 2 ? ` · ${inc.repeatCount}× repeat` : "";
       return `
         <button class="df-inc-card ${act ? "active" : ""}" onclick="selectDrainIncident('${_dfEsc(inc.caseKey)}')">
           <div class="df-inc-top">
@@ -249,13 +249,12 @@ function renderDrainQueueList() {
             <span class="df-inc-vol mono">-${inc.volumeL.toFixed(1)} L</span>
           </div>
           <div class="df-inc-sub">
-            <span>${_dfEsc(inc.site)} · ${_dfEsc(inc.date)} ${inc.timeClock.slice(0, 5)}</span>
-            <strong class="mono" style="color:var(--cx-text)">${_dfFmtInr(inc.volumeL)}</strong>
+            <span>${_dfEsc(inc.site)} · ${_dfEsc(inc.date.slice(5))} ${inc.timeClock.slice(0, 5)}</span>
+            <span class="mono" style="color:var(--cx-text)">${_dfFmtInr(inc.volumeL)}</span>
           </div>
-          <div class="df-inc-badges">
-            ${nightTag}
-            <span class="badge ${stMeta.cls}">${stMeta.label}</span>
-            ${repTag}
+          <div class="df-inc-meta">
+            <span>${shiftTxt}${repTxt}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px"><span class="df-dot ${stMeta.dot || "pending"}"></span>${stMeta.label}</span>
           </div>
         </button>`;
     })
@@ -375,19 +374,20 @@ function renderForensicCaseFile(data) {
   const geoBadge = !geo.hasGps
     ? `<span class="badge badge-neutral">No GPS in window</span>`
     : geo.insideGeofence
-      ? `<span class="badge badge-indigo">Inside: ${_dfEsc(geo.geofenceName)}</span>`
-      : `<span class="badge badge-negative">Outside Authorized Geofence</span>`;
+      ? `<span class="badge badge-neutral">Inside · ${_dfEsc(geo.geofenceName)}</span>`
+      : `<span class="badge badge-warning">Outside Mapped Geofence</span>`;
 
   const repeatStripHtml =
     rep.count30d >= 2
       ? `
       <div class="cx-card df-repeat-strip">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span class="badge badge-negative">REPEAT MACHINE · ${rep.count30d} DRAINS IN 30D</span>
-            <span style="font-size:12px;color:var(--cx-text-strong);font-weight:600">${rep.totalVolume30dL.toFixed(1)} L (${_dfFmtInr(rep.totalVolume30dL)}) cumulative loss</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="df-dot theft"></span>
+            <span style="font-size:12px;color:var(--cx-text-strong);font-weight:700">Repeat History · ${rep.count30d} drains in 30D</span>
+            <span style="font-size:12px;color:var(--cx-text-muted)">(${rep.totalVolume30dL.toFixed(1)} L · ${_dfFmtInr(rep.totalVolume30dL)} cumulative)</span>
           </div>
-          <span style="font-size:11px;color:var(--cx-text-muted)">Click any sister incident to compare</span>
+          <span style="font-size:11px;color:var(--cx-text-muted)">Click any incident to compare</span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${rep.events
@@ -395,8 +395,8 @@ function renderForensicCaseFile(data) {
               const clickFn = `openSisterDrain('${_dfEsc(e.startTime)}','${_dfEsc(e.endTime)}',${e.volumeL},'${_dfEsc(e.address).replace(/'/g, "\\'")}')`;
               return `<button class="df-sister-chip ${e.isCurrent ? "current" : ""}" onclick="${clickFn}">
                 <span class="mono">${e.date.slice(5)} ${e.clock}</span>
-                <span class="badge ${e.shift === "S3" ? "badge-purple" : "badge-neutral"}" style="padding:1px 5px;font-size:9.5px">${e.shift}</span>
-                <strong class="mono" style="color:var(--cx-red)">-${e.volumeL.toFixed(1)}L</strong>
+                <span style="color:var(--cx-text-muted)">${e.shift}</span>
+                <span class="mono df-inc-vol">-${e.volumeL.toFixed(1)}L</span>
               </button>`;
             })
             .join("")}
@@ -439,16 +439,19 @@ function renderForensicCaseFile(data) {
       </div>
     </div>
 
-    <!-- B. Automated AI Forensic Verdict Banner -->
+    <!-- B. Automated AI Forensic Verdict Banner (Calm Surface + Left Semantic Rule) -->
     <div class="df-verdict-banner ${vTone}">
       <div class="df-verdict-head">
-        <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
-          <span class="badge ${vBadgeCls}" style="font-size:11px;padding:3px 9px">${_dfEsc(f.verdictLabel.toUpperCase())}</span>
-          <span class="mono" style="font-size:12px;font-weight:700;color:var(--cx-text-strong)">${f.confidencePct}% Forensic Confidence</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="df-verdict-title">
+            <span class="df-dot ${vTone === "pilferage" ? "theft" : vTone === "slosh" ? "pending" : "investigating"}"></span>
+            ${_dfEsc(f.verdictLabel)}
+          </span>
+          <span class="badge badge-neutral mono">${f.confidencePct}% confidence</span>
         </div>
-        <div style="display:flex;align-items:baseline;gap:10px">
-          <span class="mono" style="font-size:20px;font-weight:800;color:var(--cx-red)">-${inc.volumeL.toFixed(1)} L</span>
-          <span class="kpi-inr-chip red" style="font-size:12.5px;padding:3px 9px;font-weight:700">${_dfFmtInr(inc.volumeL)}</span>
+        <div style="display:flex;align-items:baseline;gap:8px">
+          <span class="mono df-inc-vol" style="font-size:18px;font-weight:700">-${inc.volumeL.toFixed(1)} L</span>
+          <span class="mono" style="font-size:12.5px;font-weight:600;color:var(--cx-text-muted)">(${_dfFmtInr(inc.volumeL)})</span>
         </div>
       </div>
       <ul class="df-reasons-list">
@@ -465,12 +468,12 @@ function renderForensicCaseFile(data) {
       </div>
       <div class="df-proof-box">
         <div class="k">2. 30-Min Recovery Check</div>
-        <div class="v mono" style="color:${f.recoveryPct !== null && f.recoveryPct >= 60 ? 'var(--cx-orange)' : 'var(--cx-red)'}">${recoveryTxt}</div>
+        <div class="v mono">${recoveryTxt}</div>
         <div class="s">${recoverySub}</div>
       </div>
       <div class="df-proof-box">
         <div class="k">3. Drain Rate vs Burn</div>
-        <div class="v mono" style="color:${f.drainRateLhr >= 120 ? 'var(--cx-red)' : 'var(--cx-text-strong)'}">${f.drainRateLhr.toFixed(0)} L/hr</div>
+        <div class="v mono">${f.drainRateLhr.toFixed(0)} L/hr</div>
         <div class="s">Duration ${_dfFmtDur(f.durationSec)} (Max engine ~45 L/hr)</div>
       </div>
       <div class="df-proof-box">
@@ -603,9 +606,9 @@ const dfDrainBandPlugin = {
     if (opts.startMs && opts.endMs) {
       const x1 = scales.x.getPixelForValue(opts.startMs);
       const x2 = Math.max(x1 + 6, scales.x.getPixelForValue(opts.endMs));
-      ctx.fillStyle = "rgba(216, 88, 80, 0.16)";
+      ctx.fillStyle = "rgba(194, 65, 59, 0.09)";
       ctx.fillRect(x1, chartArea.top, x2 - x1, chartArea.height);
-      ctx.strokeStyle = "rgba(216, 88, 80, 0.85)";
+      ctx.strokeStyle = "rgba(194, 65, 59, 0.55)";
       ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
@@ -859,22 +862,24 @@ function renderForensicPacketTable() {
       const isExp = DF_STATE.expandedSeq === p.seq;
       const phaseBadge =
         p.phase === "drain"
-          ? `<span class="badge badge-negative">DRAIN</span>`
+          ? `<span class="df-phase-txt drain">● DRAIN</span>`
           : p.phase === "pre"
-            ? `<span class="badge badge-neutral">PRE</span>`
-            : `<span class="badge badge-indigo">POST</span>`;
+            ? `<span class="df-phase-txt">PRE</span>`
+            : `<span class="df-phase-txt">POST</span>`;
       const dCol =
         p.deltaL <= -5
-          ? "var(--cx-red);font-weight:800"
+          ? "#C2413B;font-weight:700"
           : p.deltaL < -0.5
-            ? "var(--cx-red);font-weight:700"
+            ? "var(--cx-text-strong);font-weight:600"
             : p.deltaL >= 5
-              ? "var(--cx-green);font-weight:700"
+              ? "var(--cx-green);font-weight:600"
               : "var(--cx-text-muted)";
       const gpsCell =
         p.lat != null && p.lon != null
           ? `<a class="pkt-gps-link" href="https://maps.google.com/?q=${p.lat},${p.lon}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</a>`
           : `<span style="color:var(--cx-text-faint)">—</span>`;
+      const ignCell = p.ign === 1 ? `<span class="mono" style="color:var(--cx-text-strong);font-weight:600">ON</span>` : p.ign === 0 ? `<span class="mono" style="color:var(--cx-text-muted)">OFF</span>` : `<span style="color:var(--cx-text-faint)">—</span>`;
+      const stCell = p.status ? `<span class="mono" style="color:var(--cx-text-muted)">${p.status}</span>` : `<span style="color:var(--cx-text-faint)">—</span>`;
 
       const row = `
         <tr class="clickable ${isDrain ? "df-pkt-drain-row" : ""}" onclick="toggleDfPktExpand(${p.seq})" title="Click to inspect exact raw JSON packet">
@@ -884,12 +889,12 @@ function renderForensicPacketTable() {
             <strong style="color:var(--cx-text-strong)">${p.ts}</strong>
             <div style="font-size:10px;color:var(--cx-text-faint)">${p.tsMs}</div>
           </td>
-          <td class="num mono" style="font-weight:700">${p.fuelL.toFixed(2)} L</td>
+          <td class="num mono" style="font-weight:600">${p.fuelL.toFixed(2)} L</td>
           <td class="num mono" style="color:${dCol}">${p.deltaL >= 0 ? "+" : ""}${p.deltaL.toFixed(2)}</td>
           <td class="num mono" style="color:var(--cx-text-muted)">${p.dtSec.toFixed(0)}s</td>
-          <td class="num mono" style="color:${p.rateLhr && p.rateLhr >= 100 ? 'var(--cx-red);font-weight:700' : 'var(--cx-text-muted)'}">${p.rateLhr !== null ? p.rateLhr.toFixed(0) + " L/h" : "—"}</td>
-          <td>${p.ign === 1 ? '<span class="badge badge-positive">ON</span>' : p.ign === 0 ? '<span class="badge badge-negative">OFF</span>' : '<span class="badge badge-neutral">—</span>'}</td>
-          <td>${p.status === "A" ? '<span class="badge badge-positive">A</span>' : p.status === "N" ? '<span class="badge badge-neutral">N</span>' : "—"}</td>
+          <td class="num mono" style="color:${p.rateLhr && p.rateLhr >= 120 ? '#C2413B;font-weight:600' : 'var(--cx-text-muted)'}">${p.rateLhr !== null ? p.rateLhr.toFixed(0) + " L/h" : "—"}</td>
+          <td>${ignCell}</td>
+          <td>${stCell}</td>
           <td class="num mono">${p.speedKph !== null ? p.speedKph.toFixed(1) : "—"}</td>
           <td style="white-space:nowrap">${gpsCell}</td>
         </tr>`;
