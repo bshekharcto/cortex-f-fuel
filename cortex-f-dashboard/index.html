@@ -1304,9 +1304,13 @@
 
       <!-- Global Filter Bar (Visible on Pages 1 & 2) -->
       <div class="filter-bar" id="global-filter-bar">
-        <div class="filter-group">
+        <div class="filter-group" id="filter-site-class-group">
           <select class="cx-select" id="filter-site" onchange="applyFilters()"></select>
           <select class="cx-select" id="filter-class" onchange="applyFilters()"></select>
+        </div>
+        <div class="filter-group" id="filter-noc-hint" style="display:none;align-items:center;gap:8px;font-size:12px;color:var(--cx-text-muted)">
+          <span class="badge badge-indigo">Sensor Command Center</span>
+          <span>Switch timeline here to sync all NOC charts, ledger &amp; fuel curve</span>
         </div>
         <div class="filter-group">
           <div class="drp-wrap" id="drp-wrap">
@@ -1412,7 +1416,7 @@
             <div class="card-header" style="margin-bottom:10px">
               <div>
                 <div class="card-title">Mine Site Fuel &amp; Operations Scorecard</div>
-                <div class="card-sub">Live 7-day WCL breakdown by mine site — click any site row to filter the overview to that mine</div>
+                <div class="card-sub" id="site-scorecard-sub">Live breakdown by mine site — click any site row to filter the overview to that mine</div>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
                 <span class="badge badge-indigo" id="site-filter-indicator">All 5 Mines</span>
@@ -1425,7 +1429,7 @@
                   <tr>
                     <th>Mine Site</th>
                     <th>Active</th>
-                    <th class="num">Consumed (7d)</th>
+                    <th class="num" id="site-scorecard-cons-th">Consumed</th>
                     <th>Share</th>
                     <th class="num">Spend</th>
                     <th class="num">Refueled</th>
@@ -1446,7 +1450,7 @@
               <div class="card-header" style="margin-bottom:12px">
                 <div>
                   <div class="card-title">Fuel Consumption, Refuels &amp; Burn Rate</div>
-                  <div class="card-sub">Daily diesel burn vs. refueled volume and fleet burn rate — hover any period for ₹ breakdown</div>
+                  <div class="card-sub" id="trend-card-sub">Diesel burn vs. refueled volume and fleet burn rate — hover any period for ₹ breakdown</div>
                 </div>
                 <div class="seg-control">
                   <button class="seg-btn active" id="tr-btn-daily" onclick="renderTrend('daily', this)">Daily</button>
@@ -1470,7 +1474,7 @@
               <div class="card-header" style="margin-bottom:12px">
                 <div>
                   <div class="card-title" id="right-card-title">Fuel Spend &amp; Rate by Equipment Class</div>
-                  <div class="card-sub" id="right-card-sub">Live 7-day volume, cost &amp; weighted L/hr per class</div>
+                  <div class="card-sub" id="right-card-sub">Live volume, cost &amp; weighted L/hr per class</div>
                 </div>
                 <div class="seg-control">
                   <button class="seg-btn active" id="rtab-class" onclick="switchRightCard('class', this)">By Class</button>
@@ -1501,10 +1505,10 @@
             <div class="cx-card">
               <div class="card-header" style="margin-bottom:10px">
                 <div>
-                  <div class="card-title">Top 6 Fuel Consumers (7d)</div>
+                  <div class="card-title" id="top6-card-title">Top 6 Fuel Consumers</div>
                   <div class="card-sub">Highest diesel spend machines — click to inspect</div>
                 </div>
-                <button class="trust-link" onclick="scrollToFleetMatrix()">All 75 Assets ↓</button>
+                <button class="trust-link" id="top6-all-btn" onclick="scrollToFleetMatrix()">All Assets ↓</button>
               </div>
               <div class="table-wrap">
                 <table class="cx-table">
@@ -1526,7 +1530,7 @@
               <div class="card-header" style="margin-bottom:8px">
                 <div>
                   <div class="card-title">Efficiency Variance &amp; Refuel Watch</div>
-                  <div class="card-sub">300 live <span class="mono">/fuel-mileage-chart</span> pts + lowest tanks</div>
+                  <div class="card-sub" id="dist-card-sub">Live <span class="mono">/fuel-mileage-chart</span> pts + lowest tanks</div>
                 </div>
                 <span class="badge badge-negative" id="odd-badge">—</span>
               </div>
@@ -1540,7 +1544,7 @@
               <div class="card-header" style="margin-bottom:10px">
                 <div>
                   <div class="card-title">Live Exceptions &amp; Sensor Watch</div>
-                  <div class="card-sub">Real 14d fuel events &amp; Timestream health flags</div>
+                  <div class="card-sub" id="events-card-sub">Real fuel events &amp; Timestream health flags</div>
                 </div>
                 <div class="seg-control">
                   <button class="seg-btn active" id="ft-events" onclick="switchFeedTab('events', this)">Events</button>
@@ -1551,11 +1555,11 @@
               <div class="feed-list" id="sensor-alerts-feed" style="display:none;max-height:282px"></div>
             </div>
           </div>
-          <!-- Row 5: Unified Fleet Fuel & Sensor Matrix (All 75 WCL Assets) -->
+          <!-- Row 5: Unified Fleet Fuel & Sensor Matrix -->
           <div class="cx-card" id="fleet-matrix-section">
             <div class="card-header">
               <div>
-                <div class="card-title">WCL Fleet Fuel &amp; Sensor Matrix (All 75 Assets)</div>
+                <div class="card-title" id="fleet-matrix-title">Fleet Fuel &amp; Sensor Matrix</div>
                 <div class="card-sub">100% live from <span class="mono">/omnicomm/dashboard-summary</span> + Timestream/MySQL voltage audit. Click any row to open in Command Center.</div>
               </div>
               <div class="seg-control">
@@ -1576,7 +1580,7 @@
                       <th class="num">Initial → Added → Used → Current</th>
                       <th class="num">Engine ON (hr)</th>
                       <th class="num">Avg L/hr</th>
-                      <th class="num">14d Drains</th>
+                      <th class="num" id="fleet-drains-th">Drains</th>
                       <th class="num">Est. Cost</th>
                       <th class="num">Est. CO₂</th>
                       <th>Cutoff / Voltage</th>
@@ -1693,8 +1697,8 @@
               <!-- Full-Width Tabbed High-Density Data Tables (Default = Data Tables, Optional Compact Chart) -->
               <div class="cx-card" style="padding:14px 18px">
                 <div class="noc-tab-bar">
-                  <button class="noc-tab-btn active" id="ntab-ledger" onclick="switchNocDataTab('ledger', this)">7-Day Daily Sensor Ledger</button>
-                  <button class="noc-tab-btn" id="ntab-events" onclick="switchNocDataTab('events', this)">14-Day Fuel Events (<span id="noc-ev-count">0</span>)</button>
+                  <button class="noc-tab-btn active" id="ntab-ledger" onclick="switchNocDataTab('ledger', this)"><span id="ntab-ledger-lbl">Daily Sensor Ledger</span></button>
+                  <button class="noc-tab-btn" id="ntab-events" onclick="switchNocDataTab('events', this)"><span id="ntab-events-lbl">Fuel Events</span> (<span id="noc-ev-count">0</span>)</button>
                   <button class="noc-tab-btn" id="ntab-mileage" onclick="switchNocDataTab('mileage', this)">Daily Mileage vs Target (<span id="noc-mil-count">0</span>)</button>
                   <button class="noc-tab-btn" id="ntab-chart" onclick="switchNocDataTab('chart', this)">Compact Telemetry Chart</button>
                 </div>
@@ -1775,7 +1779,7 @@
                       <div style="font-size:15.5px;font-weight:700;color:var(--cx-text);line-height:1.2" id="fc-name">—</div>
                       <div style="margin-top:3px;display:flex;align-items:center;gap:6px">
                         <span class="badge badge-neutral mono" id="fc-id">ID-—</span>
-                        <span style="font-size:11px;color:var(--cx-text-muted)" id="fc-pts-meta">Live 7-day LLS stream</span>
+                        <span style="font-size:11px;color:var(--cx-text-muted)" id="fc-pts-meta">Live LLS telemetry stream</span>
                       </div>
                     </div>
                   </div>
@@ -1787,7 +1791,7 @@
                     </div>
                     <div class="curve-stat">
                       <div class="curve-stat-val" style="color:var(--cx-blue)" id="fc-avgday">—</div>
-                      <div class="curve-stat-lbl">Avg / Day</div>
+                      <div class="curve-stat-lbl" id="fc-avgday-lbl">Avg / Day</div>
                     </div>
                     <div class="curve-stat">
                       <div class="curve-stat-val" style="color:var(--cx-green)" id="fc-curr">—</div>
@@ -1824,8 +1828,8 @@
                   <div class="chart-wrap" id="fc-chart-wrap" style="height:245px"><canvas id="fcCurveChart"></canvas></div>
                   <div class="empty-chart-box" id="fc-empty-box" style="display:none">
                     <i data-lucide="wifi-off" style="width:24px;height:24px;color:var(--cx-text-faint)"></i>
-                    <div style="font-size:13.5px;font-weight:600;color:var(--cx-text)" id="fc-empty-title">No Live Fuel Telemetry (Dec 19 – Dec 25)</div>
-                    <div style="font-size:12px;color:var(--cx-text-muted);max-width:460px" id="fc-empty-sub">This asset had 0 LLS packets during the 7-day window (standby or sensor offline).</div>
+                    <div style="font-size:13.5px;font-weight:600;color:var(--cx-text)" id="fc-empty-title">No Live Fuel Telemetry</div>
+                    <div style="font-size:12px;color:var(--cx-text-muted);max-width:460px" id="fc-empty-sub">This asset had 0 LLS packets during the selected window (standby or sensor offline).</div>
                   </div>
                 </div>
 
@@ -2180,8 +2184,30 @@
     let activeChip = "ALL";
     let selectedAssetName = "";
     let nocChartMode = "burn";
+    let activeTrendMode = "daily";
+    let activeRightTab = "class";
     let charts = {};
-    let activeDaysCount = 7;
+    let activeDaysCount = 1;
+    let _liveFetchSeq = 0;
+
+    function getRangeTag() {
+      return activeDaysCount === 1 ? "1D" : `${activeDaysCount}D`;
+    }
+    function getRangeLong() {
+      return activeDaysCount === 1 ? "Today (1D)" : `${activeDaysCount}-Day`;
+    }
+    function getRangeWindowText() {
+      if (!RAW.dateRange || !RAW.dateRange.start) return getRangeLong();
+      return RAW.dateRange.start === RAW.dateRange.end
+        ? RAW.dateRange.start
+        : `${RAW.dateRange.start} → ${RAW.dateRange.end}`;
+    }
+    function isDateInActiveRange(isoDate) {
+      if (!RAW.dateRange || !RAW.dateRange.start || !RAW.dateRange.end) return true;
+      const d = String(isoDate || "").slice(0, 10);
+      if (d.length !== 10) return true;
+      return d >= RAW.dateRange.start && d <= RAW.dateRange.end;
+    }
 
     function getChartPalette() {
       const dark = activeTheme === "dark";
@@ -2416,6 +2442,7 @@
     }
 
     async function fetchLiveDateRange(startDate, endDate, label, forceRefresh = false) {
+      const seq = ++_liveFetchSeq;
       const pill = document.getElementById("range-sync-pill");
       const txt = document.getElementById("range-sync-txt");
       const applyBtn = document.getElementById("apply-date-btn");
@@ -2431,19 +2458,24 @@
         const res = await cortexFetch(`/api/cortex/wcl-fuel?${q}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== _liveFetchSeq) return; // Ignore stale out-of-order response
+        _curveInFlight.clear();
         hydrateLiveData(data, true);
         populateFilters(true);
         applyFilters();
         if (document.getElementById("view-command").classList.contains("active")) {
+          renderNocRail();
           renderNocAsset(selectedAssetName);
         }
       } catch (err) {
+        if (seq !== _liveFetchSeq) return;
         if (txt) txt.textContent = `Live API unavailable (${err.message})`;
         setTimeout(() => { if (pill) pill.classList.remove("show"); }, 3500);
         if (applyBtn) applyBtn.disabled = false;
         if (refBtn) refBtn.style.opacity = "1";
         return;
       }
+      if (seq !== _liveFetchSeq) return;
       if (pill) pill.classList.remove("show");
       if (applyBtn) applyBtn.disabled = false;
       if (refBtn) refBtn.style.opacity = "1";
@@ -2492,8 +2524,14 @@
         }
       }
 
+      const scGrp = document.getElementById("filter-site-class-group");
+      const nocHint = document.getElementById("filter-noc-hint");
+      const srchEl = document.getElementById("filter-search");
       if (view === "command") {
-        filterBar.style.display = "none";
+        filterBar.style.display = "flex";
+        if (scGrp) scGrp.style.display = "none";
+        if (nocHint) nocHint.style.display = "flex";
+        if (srchEl) srchEl.style.display = "none";
         renderNocRail();
         requestAnimationFrame(() => renderNocAsset(selectedAssetName));
       } else if (view === "map") {
@@ -2501,6 +2539,9 @@
         requestAnimationFrame(() => { if (typeof initMapView === "function") initMapView(); });
       } else {
         filterBar.style.display = "flex";
+        if (scGrp) scGrp.style.display = "flex";
+        if (nocHint) nocHint.style.display = "none";
+        if (srchEl) srchEl.style.display = "block";
         requestAnimationFrame(() => {
           Object.values(charts).forEach(ch => { if (ch && typeof ch.resize === "function") ch.resize(); });
         });
@@ -2813,16 +2854,17 @@
     }
 
     function switchRightCard(tab, btn) {
+      activeRightTab = tab;
       btn.parentElement.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       document.getElementById("right-pane-class").style.display = tab === "class" ? "flex" : "none";
       document.getElementById("right-pane-attr").style.display = tab === "attr" ? "block" : "none";
       document.getElementById("right-card-title").textContent = tab === "class"
-        ? "Fuel Spend & Rate by Equipment Class"
-        : "Fuel Attribution & Risk Breakdown";
+        ? `Fuel Spend & Rate by Equipment Class (${getRangeTag()})`
+        : `Fuel Attribution & Risk Breakdown (${getRangeTag()})`;
       document.getElementById("right-card-sub").textContent = tab === "class"
-        ? "Live 7-day volume, cost & weighted L/hr per class"
-        : "API-verified productive burn, drains & over-target excess";
+        ? `Live ${getRangeLong()} volume, cost & weighted L/hr per class`
+        : `API-verified ${getRangeLong()} productive burn, drains & over-target excess`;
       if (tab === "attr") {
         requestAnimationFrame(() => renderAttributionDonut());
       }
@@ -2875,16 +2917,45 @@
 
       const isINR = kpiUnit === "inr";
       const hourlyCost = avgRate * dieselRate;
+      const rangeTag = getRangeTag();
+      const rangeLong = getRangeLong();
+      const winTxt = getRangeWindowText();
+      const avgUnitDayHrs = positiveBurn.length ? (totalOnHrs / positiveBurn.length / activeDaysCount) : 0;
+
+      // Sync dynamic headers & labels across ALL Page-1 panels to the exact active date window
+      const siteSubEl = document.getElementById("site-scorecard-sub");
+      if (siteSubEl) siteSubEl.textContent = `Live ${rangeLong} breakdown by mine site (${winTxt}) — click any site row to filter`;
+      const siteConsTh = document.getElementById("site-scorecard-cons-th");
+      if (siteConsTh) siteConsTh.textContent = `Consumed (${rangeTag})`;
+      const trendSubEl = document.getElementById("trend-card-sub");
+      if (trendSubEl) trendSubEl.textContent = `${activeDaysCount === 1 ? "Today's (1D)" : rangeLong} diesel burn vs. refueled volume and fleet burn rate (${winTxt}) — hover for ₹ breakdown`;
+      const rcTitle = document.getElementById("right-card-title");
+      if (rcTitle) rcTitle.textContent = activeRightTab === "class" ? `Fuel Spend & Rate by Equipment Class (${rangeTag})` : `Fuel Attribution & Risk Breakdown (${rangeTag})`;
+      const rcSub = document.getElementById("right-card-sub");
+      if (rcSub) rcSub.textContent = activeRightTab === "class" ? `Live ${rangeLong} volume, cost & weighted L/hr per class` : `API-verified ${rangeLong} productive burn, drains & over-target excess`;
+      const top6Title = document.getElementById("top6-card-title");
+      if (top6Title) top6Title.textContent = `Top 6 Fuel Consumers (${rangeTag})`;
+      const top6Btn = document.getElementById("top6-all-btn");
+      if (top6Btn) top6Btn.textContent = `All ${ASSETS.length} Assets ↓`;
+      const distSub = document.getElementById("dist-card-sub");
+      if (distSub) distSub.innerHTML = `${(RAW.mileageScatter || []).length} live <span class="mono">/fuel-mileage-chart</span> pts (${rangeTag}) + lowest tanks`;
+      const evSub = document.getElementById("events-card-sub");
+      if (evSub) evSub.textContent = `Real ${rangeTag} fuel events & Timestream health flags`;
+      const fmTitle = document.getElementById("fleet-matrix-title");
+      if (fmTitle) fmTitle.textContent = `Fleet Fuel & Sensor Matrix (All ${ASSETS.length} Assets · ${rangeTag})`;
+      const fmDrainsTh = document.getElementById("fleet-drains-th");
+      if (fmDrainsTh) fmDrainsTh.textContent = `${rangeTag} Drains`;
+
       document.getElementById("overview-kpis").innerHTML = `
         <div class="kpi-card">
           <div class="kpi-top">
             <div class="icon-chip chip-blue"><i data-lucide="${isINR ? 'indian-rupee' : 'flame'}"></i></div>
-            <span class="badge badge-${deltaPct > 8 ? 'warning' : 'positive'}">${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(1)}% 3d</span>
+            <span class="badge badge-${activeDaysCount === 1 ? 'indigo' : (deltaPct > 8 ? 'warning' : 'positive')}">${activeDaysCount === 1 ? 'Live 1D' : ((deltaPct >= 0 ? '+' : '') + deltaPct.toFixed(1) + '% trend')}</span>
           </div>
           <div class="kpi-val tabular">${isINR ? fmtINR(totalConsumed) : Math.round(totalConsumed).toLocaleString() + ' L'}</div>
-          <div class="kpi-label">${isINR ? 'Total Fuel Spend (7d)' : 'Total Fuel Consumed'}</div>
+          <div class="kpi-label">${isINR ? `Total Fuel Spend (${rangeTag})` : `Total Fuel Consumed (${rangeTag})`}</div>
           ${svgSparkline(dailyConsArr, "#4F7FF0")}
-          <div class="kpi-meta"><strong style="color:var(--cx-text)">${isINR ? Math.round(totalConsumed).toLocaleString() + ' L' : fmtINR(totalConsumed)}</strong><span>·</span><span>${isINR ? fmtINR(avgPerDay) + '/day' : Math.round(avgPerDay).toLocaleString() + ' L/day'}</span></div>
+          <div class="kpi-meta"><strong style="color:var(--cx-text)">${isINR ? Math.round(totalConsumed).toLocaleString() + ' L' : fmtINR(totalConsumed)}</strong><span>·</span><span>${activeDaysCount === 1 ? winTxt : (isINR ? fmtINR(avgPerDay) + '/day' : Math.round(avgPerDay).toLocaleString() + ' L/day')}</span></div>
         </div>
 
         <div class="kpi-card">
@@ -2893,7 +2964,7 @@
             <span class="badge badge-positive">${totalRefuelCnt} fills</span>
           </div>
           <div class="kpi-val tabular">${isINR ? fmtINR(totalRefueled) : Math.round(totalRefueled).toLocaleString() + ' L'}</div>
-          <div class="kpi-label">${isINR ? 'Refueled Value (7d)' : 'Total Refueled (Sensor)'}</div>
+          <div class="kpi-label">${isINR ? `Refueled Value (${rangeTag})` : `Total Refueled (${rangeTag})`}</div>
           <div class="mini-bar"><div class="mini-seg" style="width:${Math.min(100, (totalOnHand / Math.max(1, totalRefueled)) * 100)}%;background:var(--cx-green)"></div></div>
           <div class="kpi-meta"><span>On-Hand: <strong style="color:var(--cx-text)">${isINR ? fmtINR(totalOnHand) : Math.round(totalOnHand).toLocaleString() + ' L'}</strong></span><span>·</span><span>${isINR ? Math.round(totalRefueled).toLocaleString() + ' L' : 'Net ' + (netBalance >= 0 ? '+' : '') + Math.round(netBalance).toLocaleString() + ' L'}</span></div>
         </div>
@@ -2901,10 +2972,10 @@
         <div class="kpi-card clickable ${drainCnt14d > 0 ? 'alert-border' : ''}" onclick="openInCommandCenter('${(worstDrain ? worstDrain.vehicle : selectedAssetName).replace(/'/g, "\\'")}')">
           <div class="kpi-top">
             <div class="icon-chip chip-red"><i data-lucide="alert-triangle"></i></div>
-            <span class="badge badge-${drainCnt14d > 0 ? 'negative' : 'positive'}">${drainCnt14d} Events (14d)</span>
+            <span class="badge badge-${drainCnt14d > 0 ? 'negative' : 'positive'}">${drainCnt14d} Events (${rangeTag})</span>
           </div>
           <div class="kpi-val tabular" style="color:${drainCnt14d > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">${isINR ? fmtINR(drainVol14d) : drainVol14d.toFixed(1) + ' L'}</div>
-          <div class="kpi-label">${isINR ? 'Pilferage Loss (INR)' : 'Pilferage / Drains'}</div>
+          <div class="kpi-label">${isINR ? `Pilferage Loss (${rangeTag})` : `Pilferage / Drains (${rangeTag})`}</div>
           <div class="kpi-meta" style="flex-wrap:nowrap;overflow:hidden"><strong style="color:var(--cx-red);flex-shrink:0">${isINR ? drainVol14d.toFixed(1) + ' L' : fmtINR(drainVol14d)}</strong><span>·</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${worstDrain ? worstDrain.vehicle : 'Zero drains'}</span></div>
         </div>
 
@@ -2914,7 +2985,7 @@
             <span class="badge badge-indigo">${isINR ? 'Cost / Hr' : 'Weighted'}</span>
           </div>
           <div class="kpi-val tabular">${isINR ? '₹' + Math.round(hourlyCost).toLocaleString('en-IN') + '/hr' : avgRate.toFixed(1) + ' L/hr'}</div>
-          <div class="kpi-label">${isINR ? 'Fleet Operating Cost' : 'Fleet Burn Rate'}</div>
+          <div class="kpi-label">${isINR ? `Fleet Operating Cost (${rangeTag})` : `Fleet Burn Rate (${rangeTag})`}</div>
           ${svgSparkline(dailyRateArr, "#5B5CF6")}
           <div class="kpi-meta"><strong style="color:var(--cx-text)">${isINR ? avgRate.toFixed(1) + ' L/hr' : positiveBurn.length + ' active'}</strong><span>·</span><span>${list.filter(a => a.isOdd).length} over target</span></div>
         </div>
@@ -2925,13 +2996,13 @@
             <span class="badge badge-neutral">${positiveBurn.length}/${list.length} active</span>
           </div>
           <div class="kpi-val tabular">${Math.round(totalOnHrs).toLocaleString()} hrs</div>
-          <div class="kpi-label">Engine Operating Hours</div>
+          <div class="kpi-label">Engine Operating Hours (${rangeTag})</div>
           <div class="mini-bar" title="Burning / Standby / Silent">
             <div class="mini-seg" style="width:${actPct}%;background:var(--cx-blue)"></div>
             <div class="mini-seg" style="width:${stbyPct}%;background:var(--cx-orange)"></div>
             <div class="mini-seg" style="width:${offPct}%;background:#CBD5E1"></div>
           </div>
-          <div class="kpi-meta"><span>${positiveBurn.length ? (totalOnHrs / positiveBurn.length / 7).toFixed(1) : '0.0'} h/unit/day</span><span>·</span><span>Idle: ${totalIdleHrs.toFixed(1)}h</span></div>
+          <div class="kpi-meta"><span>${avgUnitDayHrs.toFixed(1)} h/unit/day</span><span>·</span><span>Idle: ${totalIdleHrs.toFixed(1)}h</span></div>
         </div>
 
         <div class="kpi-card clickable" onclick="jumpToFleetChip('DRIFT')">
@@ -2940,7 +3011,7 @@
             <span class="badge badge-positive">${trustPct}% Trust</span>
           </div>
           <div class="kpi-val tabular">${co2Tonnes.toFixed(1)} t</div>
-          <div class="kpi-label">Est. CO₂ Emissions</div>
+          <div class="kpi-label">Est. CO₂ Emissions (${rangeTag})</div>
           <div class="mini-bar"><div class="mini-seg" style="width:${trustPct}%;background:var(--cx-teal)"></div></div>
           <div class="kpi-meta"><span>2.68 kg/L</span><span>·</span><span>${driftCount} drift · ${offlineCount} silent</span></div>
         </div>
@@ -3006,11 +3077,16 @@
       const dbTotalRef = db.reduce((s, d) => s + (d.refueled || 0), 0);
       const dbAvgDay = db.length ? dbTotalCons / db.length : avgPerDay;
       const dbNetBal = dbTotalRef > 0 ? (dbTotalRef - dbTotalCons) : netBalance;
-      document.getElementById("trend-ribbon").innerHTML = `
-        <div><div class="stat-rib-k">Peak Burn Day</div><div class="stat-rib-v">${Math.round(peakDay.consumption).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(peakDay.consumption)} · ${fmtShortIso(peakDay.date)}</div></div>
-        <div><div class="stat-rib-k">Daily Average (${db.length}d)</div><div class="stat-rib-v">${Math.round(dbAvgDay).toLocaleString()} L/d</div><div class="stat-rib-s">${fmtINR(dbAvgDay)} / day</div></div>
-        <div><div class="stat-rib-k">Peak Burn Rate</div><div class="stat-rib-v">${Number(peakRate.avgHourlyConsumption || 0).toFixed(1)} L/hr</div><div class="stat-rib-s">${fmtShortIso(peakRate.date)} · ₹${Math.round(Number(peakRate.avgHourlyConsumption || 0) * dieselRate).toLocaleString('en-IN')}/hr</div></div>
-        <div><div class="stat-rib-k">Net Refuel Balance</div><div class="stat-rib-v" style="color:${dbNetBal >= 0 ? 'var(--cx-green)' : 'var(--cx-orange)'}">${dbNetBal >= 0 ? '+' : ''}${Math.round(dbNetBal).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(dbNetBal)} net delta</div></div>
+      document.getElementById("trend-ribbon").innerHTML = activeDaysCount === 1 ? `
+        <div><div class="stat-rib-k">Burn Today (1D)</div><div class="stat-rib-v">${Math.round(dbTotalCons || totalConsumed).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(dbTotalCons || totalConsumed)} · ${fmtShortIso(RAW.dateRange?.start || peakDay.date)}</div></div>
+        <div><div class="stat-rib-k">Refueled Today (1D)</div><div class="stat-rib-v" style="color:var(--cx-green)">${Math.round(dbTotalRef || totalRefueled).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(dbTotalRef || totalRefueled)} · ${totalRefuelCnt} fills</div></div>
+        <div><div class="stat-rib-k">Avg Burn Rate (1D)</div><div class="stat-rib-v">${Number(peakRate.avgHourlyConsumption || avgRate).toFixed(1)} L/hr</div><div class="stat-rib-s">₹${Math.round(Number(peakRate.avgHourlyConsumption || avgRate) * dieselRate).toLocaleString('en-IN')}/hr</div></div>
+        <div><div class="stat-rib-k">Net Refuel Balance (1D)</div><div class="stat-rib-v" style="color:${dbNetBal >= 0 ? 'var(--cx-green)' : 'var(--cx-orange)'}">${dbNetBal >= 0 ? '+' : ''}${Math.round(dbNetBal).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(dbNetBal)} net delta</div></div>
+      ` : `
+        <div><div class="stat-rib-k">Peak Burn Day (${rangeTag})</div><div class="stat-rib-v">${Math.round(peakDay.consumption).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(peakDay.consumption)} · ${fmtShortIso(peakDay.date)}</div></div>
+        <div><div class="stat-rib-k">Daily Average (${activeDaysCount}d)</div><div class="stat-rib-v">${Math.round(dbAvgDay).toLocaleString()} L/d</div><div class="stat-rib-s">${fmtINR(dbAvgDay)} / day</div></div>
+        <div><div class="stat-rib-k">Peak Burn Rate (${rangeTag})</div><div class="stat-rib-v">${Number(peakRate.avgHourlyConsumption || 0).toFixed(1)} L/hr</div><div class="stat-rib-s">${fmtShortIso(peakRate.date)} · ₹${Math.round(Number(peakRate.avgHourlyConsumption || 0) * dieselRate).toLocaleString('en-IN')}/hr</div></div>
+        <div><div class="stat-rib-k">Net Refuel Balance (${rangeTag})</div><div class="stat-rib-v" style="color:${dbNetBal >= 0 ? 'var(--cx-green)' : 'var(--cx-orange)'}">${dbNetBal >= 0 ? '+' : ''}${Math.round(dbNetBal).toLocaleString()} L</div><div class="stat-rib-s">${fmtINR(dbNetBal)} net delta</div></div>
       `;
 
       // Right Card Tab 1: Equipment Class Fuel & Efficiency Benchmark
@@ -3056,7 +3132,7 @@
         { name: "Productive Burn (Within Target)", liters: Math.round(productiveBurn), color: "#4F7FF0" },
         { name: "Over-Target Excess Burn", liters: Math.round(excessBurn), color: "#9A62E8" },
         { name: totalIdleHrs > 0 ? "Idle Burn (Derived from Idle Hrs)" : "Idle Burn (0h reported by API)", liters: Math.round(idleBurnEst), color: "#E77A2D" },
-        { name: "Detected Drains (14d API)", liters: Math.round(drainVol14d), color: "#D85850" }
+        { name: `Detected Drains (${rangeTag} API)`, liters: Math.round(drainVol14d), color: "#D85850" }
       ];
       const totalAttr = window._latestDrivers.reduce((s, d) => s + d.liters, 0) || 1;
       document.getElementById("donut-center-val").textContent = Math.round(totalConsumed).toLocaleString() + " L";
@@ -3179,8 +3255,7 @@
         </div>
       `).join("") || `<div style="padding:18px;text-align:center;color:var(--cx-text-muted)">All sensors clean for current filter.</div>`;
 
-      const defaultTrendMode = activeDaysCount === 1 ? "site" : "daily";
-      renderTrend(defaultTrendMode, document.getElementById(defaultTrendMode === "site" ? "tr-btn-site" : "tr-btn-daily"));
+      renderTrend(activeTrendMode, document.getElementById("tr-btn-" + activeTrendMode));
       lucide.createIcons();
     }
 
@@ -3203,13 +3278,13 @@
     }
 
     function getEffectiveDailyBreakdown(list) {
-      // Aggregate per-asset daily /omnicomm/fuel-consumption-report rows so daily Consumed, Refueled & Peak match dashboard-summary 100% consistently
+      // Aggregate per-asset daily /omnicomm/fuel-consumption-report rows strictly inside [startDate, endDate]
       const byDate = {};
       list.forEach(a => {
         const rows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL");
         rows.forEach(r => {
           const dt = r.date;
-          if (!dt) return;
+          if (!dt || !isDateInActiveRange(dt)) return;
           if (!byDate[dt]) byDate[dt] = { date: dt, consumption: 0, refueled: 0, engineHours: 0 };
           const c = Number(r.actualConsumption || 0);
           if (c > 0) byDate[dt].consumption += c;
@@ -3225,10 +3300,25 @@
         avgHourlyConsumption: d.engineHours > 0 ? Math.round((d.consumption / d.engineHours) * 100) / 100 : 0
       }));
       if (built.length) return built;
-      return (RAW.dailyBreakdown || []).map(d => ({ ...d, refueled: 0 }));
+      const fallback = (RAW.dailyBreakdown || []).filter(d => isDateInActiveRange(d.date)).map(d => ({ ...d, refueled: 0 }));
+      if (fallback.length) return fallback;
+      if (activeDaysCount === 1 && RAW.dateRange?.start) {
+        const cSum = list.reduce((s, a) => s + Math.max(0, a.totalFuelConsumption || 0), 0);
+        const rSum = list.reduce((s, a) => s + (a.refuelingTotal || 0), 0);
+        const hSum = list.reduce((s, a) => s + (a.onHrs || 0), 0);
+        return [{
+          date: RAW.dateRange.start,
+          consumption: Math.round(cSum * 10) / 10,
+          refueled: Math.round(rSum * 10) / 10,
+          engineHours: Math.round(hSum * 100) / 100,
+          avgHourlyConsumption: hSum > 0 ? Math.round((cSum / hSum) * 100) / 100 : 0
+        }];
+      }
+      return [];
     }
 
     function renderTrend(mode, btn) {
+      activeTrendMode = mode || "daily";
       if (btn) {
         btn.parentElement.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
@@ -3384,7 +3474,7 @@
         { id: "ALL", label: `All (${list.length})` },
         { id: "ACTIVE", label: `Burning >0 L (${list.filter(a => a.totalFuelConsumption > 0).length})` },
         { id: "ODD", label: `Over Target (${list.filter(a => a.isOdd).length})` },
-        { id: "DRAIN", label: `Has Drains 14d (${list.filter(a => a.drain14dVol > 0).length})` },
+        { id: "DRAIN", label: `Has Drains ${getRangeTag()} (${list.filter(a => a.drain14dVol > 0).length})` },
         { id: "DRIFT", label: `Calibration Drift (${list.filter(a => a.isDrift).length})` },
         { id: "OFFLINE", label: `Silent / 0 Data (${list.filter(a => a.isOffline).length})` }
       ];
@@ -3561,8 +3651,8 @@
               }
             },
             scales: {
-              x: { beginAtZero: true, ticks: { color: pal.tick }, title: { display: true, text: `7-Day Engine Operating Hours (${scatterClass})`, color: pal.tick }, grid: { color: pal.grid } },
-              y: { beginAtZero: true, ticks: { color: pal.tick }, title: { display: true, text: "7-Day Fuel Consumed (L)", color: pal.tick }, grid: { color: pal.grid } }
+              x: { beginAtZero: true, ticks: { color: pal.tick }, title: { display: true, text: `${getRangeLong()} Engine Operating Hours (${scatterClass})`, color: pal.tick }, grid: { color: pal.grid } },
+              y: { beginAtZero: true, ticks: { color: pal.tick }, title: { display: true, text: `${getRangeLong()} Fuel Consumed (L)`, color: pal.tick }, grid: { color: pal.grid } }
             }
           }
         });
@@ -3573,9 +3663,14 @@
           if (!clsSet.has((m.assetName || "").trim().toUpperCase())) return;
           const y = Number(m.actualMileage || 0);
           if (y <= 0 || y > 90) return;
-          const pt = { x: Number(m.timestamp) * 1000, y, name: m.assetName };
+          const tsMs = Number(m.timestamp) * 1000;
+          if (!isDateInActiveRange(new Date(tsMs).toISOString().slice(0, 10))) return;
+          const pt = { x: tsMs, y, name: m.assetName };
           (medRate > 0 && y > medRate * 1.2 ? odd : eff).push(pt);
         });
+        const winStartMs = RAW.dateRange?.start ? Date.parse(RAW.dateRange.start + "T00:00:00Z") : undefined;
+        const winEndMs = RAW.dateRange?.end ? Date.parse(RAW.dateRange.end + "T00:00:00Z") : undefined;
+        const xPad = activeDaysCount === 1 ? 43200000 : 21600000;
         charts.scatter = new Chart(document.getElementById("scatterChart"), {
           type: "scatter",
           data: {
@@ -3596,7 +3691,23 @@
               tooltip: { callbacks: { label: ctx => `${ctx.raw.name} (${fmtShortDateTime(ctx.raw.x).slice(0,6)}): ${ctx.raw.y.toFixed(1)} L/hr` } }
             },
             scales: {
-              x: { type: "linear", ticks: { color: pal.tick, maxTicksLimit: 7, callback: v => fmtShortDateTime(v).slice(0, 6) }, grid: { color: pal.grid }, title: { display: true, text: "Date", color: pal.tick } },
+              x: {
+                type: "linear",
+                min: winStartMs !== undefined ? winStartMs - xPad : undefined,
+                max: winEndMs !== undefined ? winEndMs + xPad : undefined,
+                afterBuildTicks: axis => {
+                  if (winStartMs === undefined || winEndMs === undefined) return;
+                  const ticks = [];
+                  const stepDays = activeDaysCount > 14 ? Math.ceil(activeDaysCount / 10) : 1;
+                  for (let t = winStartMs; t <= winEndMs + 1000; t += stepDays * 86400000) {
+                    ticks.push({ value: t });
+                  }
+                  axis.ticks = ticks;
+                },
+                ticks: { color: pal.tick, callback: v => fmtShortDateTime(v).slice(0, 6) },
+                grid: { color: pal.grid },
+                title: { display: true, text: `Date (${getRangeLong()} · ${getRangeWindowText()})`, color: pal.tick }
+              },
               y: { beginAtZero: true, ticks: { color: pal.tick }, grid: { color: pal.grid }, title: { display: true, text: `Daily Actual Rate — ${scatterClass} (L/hr)`, color: pal.tick } }
             }
           }
@@ -3658,7 +3769,7 @@
       // Pareto Concentration Card
       document.getElementById("top10-pareto").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
-          <span style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--cx-text-faint)">Top ${top10.length} Fuel Spend Concentration (${top10Class === 'ALL' ? 'All WCL' : top10Class})</span>
+          <span style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--cx-text-faint)">Top ${top10.length} Fuel Spend Concentration (${top10Class === 'ALL' ? 'All Fleet' : top10Class} · ${getRangeTag()})</span>
           <span class="badge badge-indigo">${paretoPct.toFixed(1)}% of total burn</span>
         </div>
         <div style="display:flex;align-items:baseline;gap:10px;margin-top:6px;flex-wrap:wrap">
@@ -3798,16 +3909,24 @@
       document.getElementById("noc-meta").textContent = `${a.site} · ${a.assetClass} · Asset ID: ${a.id} · IMEI: ${a.imei || '—'} · Vendor: ${t.vendor || 'Omnicomm'} · Last Seen: ${a.lastSeen || 'Active (Dec 2026)'}`;
 
       // 8 High-Density Telemetry Tiles
+      const rangeTag = getRangeTag();
+      const rangeLong = getRangeLong();
+      const winTxt = getRangeWindowText();
+      const ledLbl = document.getElementById("ntab-ledger-lbl");
+      if (ledLbl) ledLbl.textContent = `${rangeLong} Daily Sensor Ledger`;
+      const evLbl = document.getElementById("ntab-events-lbl");
+      if (evLbl) evLbl.textContent = `${rangeLong} Fuel Events`;
+
       const vRange = (t.minV && t.maxV) ? `${t.minV} – ${t.maxV} V` : (t.restVBand || a.systemVoltage || "—");
       const pkts = t.rows7d ? Number(t.rows7d).toLocaleString() : "—";
       document.getElementById("noc-kpis").innerHTML = `
         <div class="noc-tile"><div class="noc-tile-label">Current Tank (CMR)</div><div class="noc-tile-val mono" style="color:var(--cx-blue)">${a.currentFuelLevel.toFixed(1)} L</div><div class="noc-tile-sub">Open SMR: ${a.initialFuelLevel.toFixed(1)} L · Net ${a.netChange >= 0 ? '+' : ''}${a.netChange.toFixed(1)} L</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">7d Fuel Consumed</div><div class="noc-tile-val mono">${a.totalFuelConsumption.toFixed(1)} L</div><div class="noc-tile-sub">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) + ' · ' + ((a.totalFuelConsumption*2.68)/1000).toFixed(2) + ' tCO₂' : 'Negative/Zero burn'}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">${rangeTag} Fuel Consumed</div><div class="noc-tile-val mono">${a.totalFuelConsumption.toFixed(1)} L</div><div class="noc-tile-sub">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) + ' · ' + ((a.totalFuelConsumption*2.68)/1000).toFixed(2) + ' tCO₂' : 'Negative/Zero burn'}</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Burn Rate vs Target</div><div class="noc-tile-val mono">${a.avgHourlyConsumption.toFixed(2)} L/hr</div><div class="noc-tile-sub">Default Target: ${a.defaultTarget ? a.defaultTarget.toFixed(1) + ' L/hr' : 'Unconfigured'}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Refuels (7d) / Drains (14d)</div><div class="noc-tile-val mono" style="color:${a.drain14dVol > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">+${a.refuelingTotal.toFixed(0)} / -${a.drain14dVol.toFixed(1)} L</div><div class="noc-tile-sub">${a.refuelingCount} refills · ${a.drain14dCount} drain event(s)</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Refuels / Drains (${rangeTag})</div><div class="noc-tile-val mono" style="color:${a.drain14dVol > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">+${a.refuelingTotal.toFixed(0)} / -${a.drain14dVol.toFixed(1)} L</div><div class="noc-tile-sub">${a.refuelingCount} refills · ${a.drain14dCount} drain event(s)</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Engine ON / Idle / OFF</div><div class="noc-tile-val mono">${a.onHrs.toFixed(1)}h ON</div><div class="noc-tile-sub">Idle: ${a.idleHrs.toFixed(1)}h · OFF: ${(a.engineOffSec/3600).toFixed(1)}h</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Voltage Range &amp; Cutoff</div><div class="noc-tile-val mono" style="color:var(--cx-teal)">${vRange}</div><div class="noc-tile-sub">Target Cutoff: ${a.recommendedCutoff || '—'}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Timestream Packets (7d)</div><div class="noc-tile-val mono">${pkts}</div><div class="noc-tile-sub">Active Days: ${t.activeDays7d || '—'} · Flips/d: ${t.flipsPerDay || '—'}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Timestream Packets (Audit)</div><div class="noc-tile-val mono">${pkts}</div><div class="noc-tile-sub">Active Days: ${t.activeDays7d || '—'} · Flips/d: ${t.flipsPerDay || '—'}</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Max Speed &amp; Status A</div><div class="noc-tile-val mono">${t.maxSpd ? t.maxSpd + ' km/h' : '—'}</div><div class="noc-tile-sub">Status A: ${t.pctStatusA7d ? t.pctStatusA7d + '%' : (t.statusAAtPark ? t.statusAAtPark + '% parked' : '—')}</div></div>
       `;
 
@@ -3815,10 +3934,10 @@
       document.getElementById("noc-kv-fuel").innerHTML = [
         kv("Opening Tank (SMR)", `${a.initialFuelLevel.toFixed(1)} L`, "mono"),
         kv("Closing Tank (CMR)", `${a.currentFuelLevel.toFixed(1)} L`, "mono"),
-        kv("7-Day Net Change", `${a.netChange >= 0 ? '+' : ''}${a.netChange.toFixed(1)} L`, "mono"),
-        kv("7-Day Consumed", `${a.totalFuelConsumption.toFixed(1)} L (${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) : '—'})`, "mono"),
-        kv("7-Day Refueled", `+${a.refuelingTotal.toFixed(1)} L (${a.refuelingCount} fills)`, "mono"),
-        kv("14-Day Drains", a.drain14dVol > 0 ? `-${a.drain14dVol.toFixed(1)} L (${a.drain14dCount} events)` : "0.0 L (Clean)", "mono"),
+        kv(`${rangeLong} Net Change`, `${a.netChange >= 0 ? '+' : ''}${a.netChange.toFixed(1)} L`, "mono"),
+        kv(`${rangeLong} Consumed`, `${a.totalFuelConsumption.toFixed(1)} L (${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) : '—'})`, "mono"),
+        kv(`${rangeLong} Refueled`, `+${a.refuelingTotal.toFixed(1)} L (${a.refuelingCount} fills)`, "mono"),
+        kv(`${rangeLong} Drains`, a.drain14dVol > 0 ? `-${a.drain14dVol.toFixed(1)} L (${a.drain14dCount} events)` : "0.0 L (Clean)", "mono"),
         kv("Avg Burn / Target", `${a.avgHourlyConsumption.toFixed(2)} / ${a.defaultTarget ? a.defaultTarget.toFixed(1) : '—'} L/hr`, "mono"),
         kv("LLS Probe Integrity", a.isDrift ? `DRIFT (${a.totalFuelConsumption} L)` : (a.isFuelSensorInstalled ? "Installed · Monotonic" : "Not Installed"))
       ].join("");
@@ -3845,8 +3964,8 @@
         kv("Engineering Verdict", t.verdict ? `${t.verdict}${t.reason ? ' — ' + t.reason : ''}` : "Verified Active")
       ].join("");
 
-      // Tab 1: 7-Day Daily Sensor Audit Ledger (with Totals Row)
-      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL");
+      // Tab 1: Daily Sensor Audit Ledger (strictly synced to selected range)
+      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL" && isDateInActiveRange(r.date));
       const totRef = repRows.reduce((s, r) => s + Number(r.refuelingVolume || 0), 0);
       const totDrn = repRows.reduce((s, r) => s + Number(r.drainingVolume || 0), 0);
       const totUsd = repRows.reduce((s, r) => s + Number(r.actualConsumption || 0), 0);
@@ -3866,7 +3985,7 @@
           </tr>
         `).join("") + `
           <tr style="background:var(--cx-surface-soft);font-weight:700">
-            <td>7-DAY TOTAL (${repRows.length}d)</td>
+            <td>${rangeTag} TOTAL (${repRows.length}d)</td>
             <td class="num">${Number(repRows[0].initialVolume || 0).toFixed(1)}</td>
             <td class="num" style="color:var(--cx-green)">+${totRef.toFixed(1)}</td>
             <td class="num" style="color:${totDrn > 0 ? 'var(--cx-red)' : 'var(--cx-text-muted)'}">${totDrn.toFixed(1)}</td>
@@ -3875,9 +3994,9 @@
             <td class="num">${totUsd > 0 ? fmtINR(totUsd) : '—'}</td>
             <td class="mono" colspan="3">${a.onHrs.toFixed(1)}h ON · ${a.idleHrs.toFixed(1)}h Idle</td>
           </tr>`
-      ) : `<tr><td colspan="10" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No daily active rows reported in /fuel-consumption-report for Dec 18–24 (standby/offline asset).</td></tr>`;
+      ) : `<tr><td colspan="10" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No daily active rows reported in /fuel-consumption-report for ${winTxt} (standby/offline asset).</td></tr>`;
 
-      // Tab 2: 14-Day Equipment Fuel Events Table
+      // Tab 2: Equipment Fuel Events Table (strictly synced to selected range)
       document.getElementById("noc-ev-count").textContent = a.events14d.length;
       document.getElementById("noc-events-tbody").innerHTML = a.events14d.map(e => {
         const isD = String(e.event || "").toLowerCase().startsWith("drain");
@@ -3889,12 +4008,14 @@
             <td><span class="badge badge-${isD ? 'negative' : 'positive'}">${e.event}</span></td>
             <td class="num" style="font-weight:700;color:${isD ? 'var(--cx-red)' : 'var(--cx-green)'}">${isD ? '-' : '+'}${vol.toFixed(1)} L</td>
             <td class="num">${fmtINR(vol)}</td>
-            <td style="color:var(--cx-text-muted);white-space:normal;min-width:220px">${e.address || 'WCL Operating Zone'}</td>
+            <td style="color:var(--cx-text-muted);white-space:normal;min-width:220px">${e.address || 'Mine Operating Zone'}</td>
           </tr>`;
-      }).join("") || `<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No Refueling or Draining events in last 14 days for this equipment.</td></tr>`;
+      }).join("") || `<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No Refueling or Draining events in ${rangeLong} (${winTxt}) for this equipment.</td></tr>`;
 
       // Tab 3: Daily Mileage vs Target Table
-      const mpts = (mileageByAsset[a.name.trim().toUpperCase()] || []).sort((x, y) => y.timestamp - x.timestamp);
+      const mpts = (mileageByAsset[a.name.trim().toUpperCase()] || [])
+        .filter(m => isDateInActiveRange(new Date(m.timestamp * 1000).toISOString().slice(0, 10)))
+        .sort((x, y) => y.timestamp - x.timestamp);
       document.getElementById("noc-mil-count").textContent = mpts.length;
       document.getElementById("noc-mileage-tbody").innerHTML = mpts.map(m => {
         const act = Number(m.actualMileage || 0);
@@ -4023,14 +4144,22 @@
     }
 
     function getAssetCurveSeries(a) {
+      const winStartMs = RAW.dateRange?.start ? Date.parse(RAW.dateRange.start + "T00:00:00Z") : 0;
+      const winEndMs = RAW.dateRange?.end ? Date.parse(RAW.dateRange.end + "T23:59:59Z") : Number.MAX_SAFE_INTEGER;
       const cs = (RAW.chartSeries || {})[a.name] || null;
       if (cs && cs.canData && cs.canData.length) {
-        const pts = [...cs.canData].map(p => ({ x: Number(p[0]), y: Number(p[1]) })).sort((u, v) => u.x - v.x);
-        const ign = [...(cs.ignitionTransitions || [])].map(p => ({ ts: Number(p[0]), state: Number(p[1]) })).sort((u, v) => u.ts - v.ts);
+        const pts = [...cs.canData]
+          .map(p => ({ x: Number(p[0]), y: Number(p[1]) }))
+          .filter(p => p.x >= winStartMs && p.x <= winEndMs)
+          .sort((u, v) => u.x - v.x);
+        const ign = [...(cs.ignitionTransitions || [])]
+          .map(p => ({ ts: Number(p[0]), state: Number(p[1]) }))
+          .filter(p => p.ts >= winStartMs && p.ts <= winEndMs)
+          .sort((u, v) => u.ts - v.ts);
         return { pts, ign, cs, source: "lls" };
       }
-      // Fallback: build daily SMR/CMR trajectory from real 7-day /fuel-consumption-report if available
-      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL");
+      // Fallback: build daily SMR/CMR trajectory from selected-window /fuel-consumption-report if available
+      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL" && isDateInActiveRange(r.date));
       if (repRows.length) {
         const pts = [];
         repRows.forEach(r => {
@@ -4060,6 +4189,9 @@
     function renderAssetFinalStepCard(a) {
       const rank = ASSET_RANK_MAP[a.name] || "—";
       const { pts, ign, cs } = getAssetCurveSeries(a);
+      const rangeTag = getRangeTag();
+      const rangeLong = getRangeLong();
+      const winTxt = getRangeWindowText();
       const rankEl = document.getElementById("fc-rank");
       rankEl.textContent = "#" + rank;
       rankEl.className = "rank-medal" + (rank <= 3 ? "" : " regular");
@@ -4067,17 +4199,19 @@
       document.getElementById("fc-name").textContent = a.name;
       document.getElementById("fc-id").textContent = "ID-" + a.id;
       document.getElementById("fc-pts-meta").textContent = cs
-        ? `${Number(cs.rawPointCount || pts.length).toLocaleString()} raw LLS pts · ${ign.length} ignition transitions (7d)`
-        : "No continuous 7-day LLS curve (standby/offline)";
+        ? `${Number(cs.rawPointCount || pts.length).toLocaleString()} raw LLS pts · ${ign.length} ignition transitions (${rangeTag} · ${winTxt})`
+        : `No continuous ${rangeLong} LLS curve (standby/offline)`;
 
       const totalCons = a.totalFuelConsumption;
-      const avgDay = totalCons > 0 ? totalCons / 7 : 0;
+      const avgDay = totalCons > 0 ? totalCons / activeDaysCount : 0;
       const currLevel = pts.length ? pts[pts.length - 1].y : a.currentFuelLevel;
       const maxCap = Math.max(cs && cs.maxValue ? Number(cs.maxValue) : 0, a.initialFuelLevel, currLevel);
       const remPct = maxCap > 0 ? Math.max(0, Math.min(100, Math.round((currLevel / maxCap) * 100))) : 0;
 
       document.getElementById("fc-total").textContent = `${totalCons.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L`;
       document.getElementById("fc-avgday").textContent = `${avgDay.toFixed(1)} L`;
+      const avgLblEl = document.getElementById("fc-avgday-lbl");
+      if (avgLblEl) avgLblEl.textContent = activeDaysCount === 1 ? "Today (1D)" : `Avg / Day (${rangeTag})`;
       document.getElementById("fc-curr").textContent = `${currLevel.toFixed(1)} L`;
       document.getElementById("fc-drains").textContent = String(a.drain14dCount);
 
@@ -4098,22 +4232,22 @@
       const footLeft = document.getElementById("fc-foot-left");
       if (rank === 1) {
         footLeft.style.color = "var(--cx-orange)";
-        footLeft.textContent = "↗ Highest fuel consumer (#1 in WCL) — review operational patterns";
+        footLeft.textContent = `↗ Highest fuel consumer (#1 in fleet · ${rangeTag}) — review operational patterns`;
       } else if (a.isDrift) {
         footLeft.style.color = "var(--cx-orange)";
         footLeft.textContent = `⚠ Calibration drift detected (${a.totalFuelConsumption} L) — recalibrate LLS probe`;
       } else {
         footLeft.style.color = "var(--cx-text-muted)";
-        footLeft.textContent = `Rank #${rank} of ${ASSETS.length} WCL assets · Site: ${a.site} · Class: ${a.assetClass}`;
+        footLeft.textContent = `Rank #${rank} of ${ASSETS.length} assets (${rangeTag}) · Site: ${a.site} · Class: ${a.assetClass}`;
       }
 
       const footRight = document.getElementById("fc-foot-right");
       if (a.drain14dVol > 0) {
         footRight.style.color = "var(--cx-red)";
-        footRight.textContent = `↘ ${a.drain14dVol.toFixed(1)} L drained total (${a.drain14dCount} event${a.drain14dCount > 1 ? 's' : ''})`;
+        footRight.textContent = `↘ ${a.drain14dVol.toFixed(1)} L drained total (${a.drain14dCount} event${a.drain14dCount > 1 ? 's' : ''} · ${rangeTag})`;
       } else {
         footRight.style.color = "var(--cx-green)";
-        footRight.textContent = "✓ 0.0 L drained in last 14 days";
+        footRight.textContent = `✓ 0.0 L drained in ${rangeLong}`;
       }
 
       if (fcViewMode === "graph") renderFcGraph(a);
@@ -4129,12 +4263,14 @@
       const { pts, ign, cs, source } = getAssetCurveSeries(a);
       const wrap = document.getElementById("fc-chart-wrap");
       const emptyBox = document.getElementById("fc-empty-box");
+      const rangeLong = getRangeLong();
+      const winTxt = getRangeWindowText();
 
       if (!pts.length) {
         wrap.style.display = "none";
         emptyBox.style.display = "flex";
-        document.getElementById("fc-empty-title").textContent = `${a.name} — No Fuel Telemetry (Dec 19 – Dec 25)`;
-        document.getElementById("fc-empty-sub").textContent = `0 LLS packets received in the 7-day window (Standby / Offline). Last Seen: ${a.lastSeen || 'Unknown'} · IMEI: ${a.imei || '—'}. Select any green-dot active asset in the left rail to view its live curve.`;
+        document.getElementById("fc-empty-title").textContent = `${a.name} — No Fuel Telemetry (${winTxt})`;
+        document.getElementById("fc-empty-sub").textContent = `0 LLS packets received in the ${rangeLong} window (Standby / Offline). Last Seen: ${a.lastSeen || 'Unknown'} · IMEI: ${a.imei || '—'}. Select any green-dot active asset in the left rail to view its live curve.`;
         lucide.createIcons();
         return;
       }
@@ -4143,6 +4279,9 @@
       emptyBox.style.display = "none";
       const pal = getChartPalette();
       const yMax = cs && cs.maxValue ? Math.ceil(Number(cs.maxValue) / 100) * 100 + 80 : Math.max(100, Math.ceil(Math.max(a.initialFuelLevel, a.currentFuelLevel) / 100) * 100);
+      const xMin = RAW.dateRange?.start ? Date.parse(RAW.dateRange.start + "T00:00:00Z") : undefined;
+      const xMax = RAW.dateRange?.end ? Date.parse(RAW.dateRange.end + "T23:59:59Z") : undefined;
+      const isOneDay = activeDaysCount === 1;
 
       charts.fcCurve = new Chart(document.getElementById("fcCurveChart"), {
         type: "line",
@@ -4178,13 +4317,19 @@
           scales: {
             x: {
               type: "linear",
+              min: xMin,
+              max: xMax,
               grid: { color: pal.gridFaint },
               ticks: {
                 color: pal.tick,
-                maxTicksLimit: 9,
+                stepSize: isOneDay ? 3 * 3600 * 1000 : (activeDaysCount <= 10 ? 86400000 : undefined),
+                maxTicksLimit: isOneDay ? 9 : Math.min(activeDaysCount + 1, 10),
                 font: { size: 10.5 },
                 callback: val => {
                   const d = new Date(val);
+                  if (isOneDay) {
+                    return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+                  }
                   const mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getUTCMonth()];
                   return `${String(d.getUTCDate()).padStart(2, "0")} ${mon}`;
                 }
@@ -4205,7 +4350,7 @@
       const { pts, ign } = getAssetCurveSeries(a);
       const tbody = document.getElementById("fc-data-tbody");
       if (!pts.length && !ign.length) {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--cx-text-muted)">No continuous 7-day LLS packets recorded for this equipment.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--cx-text-muted)">No continuous ${getRangeLong()} LLS packets recorded for this equipment.</td></tr>`;
         return;
       }
 
@@ -4275,20 +4420,21 @@
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `${a.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_7d_fuel_curve.csv`;
+      link.download = `${a.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_${activeDaysCount}d_fuel_curve.csv`;
       link.click();
       URL.revokeObjectURL(url);
     }
 
     function renderNocChart(a) {
       if (charts.noc) charts.noc.destroy();
-      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL");
+      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL" && isDateInActiveRange(r.date));
       const pal = getChartPalette();
       const gridColor = pal.grid;
       const tickColor = pal.tick;
+      const rangeTag = getRangeTag();
 
       if (nocChartMode === "burn") {
-        const labels = repRows.length ? repRows.map(r => r.date.slice(5)) : ["7d Summary"];
+        const labels = repRows.length ? repRows.map(r => r.date.slice(5)) : [`${rangeTag} Summary`];
         const smr = repRows.length ? repRows.map(r => Number(r.initialVolume || 0)) : [a.initialFuelLevel];
         const cmr = repRows.length ? repRows.map(r => Number(r.finalVolume || 0)) : [a.currentFuelLevel];
         const used = repRows.length ? repRows.map(r => Number(r.actualConsumption || 0)) : [a.totalFuelConsumption];
@@ -4299,10 +4445,10 @@
           data: {
             labels,
             datasets: [
-              { label: "Consumed (L)", data: used, backgroundColor: "#4F7FF0", borderRadius: 5, yAxisID: "y" },
-              { label: "Refueled (L)", data: ref, backgroundColor: "rgba(67,165,102,0.25)", borderColor: "#43A566", borderWidth: 1.5, borderRadius: 5, yAxisID: "y" },
-              { label: "Closing Tank CMR (L)", data: cmr, type: "line", borderColor: "#43988E", backgroundColor: "#43988E", borderWidth: 2.3, pointRadius: 4, tension: 0.25, yAxisID: "y" },
-              { label: "Opening Tank SMR (L)", data: smr, type: "line", borderColor: "#9A62E8", borderDash: [4, 3], borderWidth: 1.8, pointRadius: 3, tension: 0.25, yAxisID: "y" }
+              { label: "Consumed (L)", data: used, backgroundColor: "#4F7FF0", borderRadius: 5, maxBarThickness: 42, yAxisID: "y" },
+              { label: "Refueled (L)", data: ref, backgroundColor: "rgba(67,165,102,0.25)", borderColor: "#43A566", borderWidth: 1.5, borderRadius: 5, maxBarThickness: 42, yAxisID: "y" },
+              { label: "Closing Tank CMR (L)", data: cmr, type: "line", borderColor: "#43988E", backgroundColor: "#43988E", borderWidth: 2.3, pointRadius: repRows.length <= 1 ? 6 : 4, tension: 0.25, yAxisID: "y" },
+              { label: "Opening Tank SMR (L)", data: smr, type: "line", borderColor: "#9A62E8", borderDash: [4, 3], borderWidth: 1.8, pointRadius: repRows.length <= 1 ? 5 : 3, tension: 0.25, yAxisID: "y" }
             ]
           },
           options: {
@@ -4315,15 +4461,17 @@
           }
         });
       } else {
-        const mpts = (mileageByAsset[a.name.trim().toUpperCase()] || []).sort((x, y) => x.timestamp - y.timestamp);
-        const labels = mpts.length ? mpts.map(m => new Date(m.timestamp * 1000).toISOString().slice(5, 10)) : ["No Mileage Data"];
+        const mpts = (mileageByAsset[a.name.trim().toUpperCase()] || [])
+          .filter(m => isDateInActiveRange(new Date(m.timestamp * 1000).toISOString().slice(0, 10)))
+          .sort((x, y) => x.timestamp - y.timestamp);
+        const labels = mpts.length ? mpts.map(m => new Date(m.timestamp * 1000).toISOString().slice(5, 10)) : [`No ${rangeTag} Mileage Data`];
         charts.noc = new Chart(document.getElementById("nocChart"), {
-          type: "line",
+          type: mpts.length === 1 ? "bar" : "line",
           data: {
             labels,
             datasets: [
-              { label: "Actual Mileage (L/hr)", data: mpts.map(m => Number(m.actualMileage || 0)), borderColor: "#5B5CF6", backgroundColor: "rgba(91,92,246,0.12)", fill: true, borderWidth: 2.3, pointRadius: 4, tension: 0.25 },
-              { label: "Configured Target (L/hr)", data: mpts.map(m => Number(m.defaultMileage || 0)), borderColor: "#E77A2D", borderDash: [6, 4], borderWidth: 2, pointRadius: 0 }
+              { label: "Actual Mileage (L/hr)", data: mpts.map(m => Number(m.actualMileage || 0)), borderColor: "#5B5CF6", backgroundColor: mpts.length === 1 ? "rgba(91,92,246,0.75)" : "rgba(91,92,246,0.12)", fill: mpts.length > 1, borderWidth: 2.3, borderRadius: 6, maxBarThickness: 44, pointRadius: 4, tension: 0.25 },
+              { label: "Configured Target (L/hr)", data: mpts.map(m => Number(m.defaultMileage || 0)), type: "line", borderColor: "#E77A2D", borderDash: [6, 4], borderWidth: 2, pointRadius: mpts.length === 1 ? 6 : 0 }
             ]
           },
           options: {

@@ -202,9 +202,52 @@ async def get_wcl_fuel(
 
         summary_rows = summary_res if isinstance(summary_res, list) else []
         daily_rows = daily_res if isinstance(daily_res, list) else []
-        mileage_rows = mileage_res if isinstance(mileage_res, list) else []
-        fuel_events = events_res if isinstance(events_res, list) else []
-        consumption_report = report_res if isinstance(report_res, dict) else {}
+        mileage_rows_raw = mileage_res if isinstance(mileage_res, list) else []
+        fuel_events_raw = events_res if isinstance(events_res, list) else []
+        consumption_report_raw = report_res if isinstance(report_res, dict) else {}
+
+        # Strictly enforce [startDate, endDate] across every series so 1D stays 1 day and 7D stays 7 days
+        def _in_range_date(d_str: str) -> bool:
+            s = (d_str or "").strip()[:10]
+            return len(s) == 10 and startDate <= s <= endDate
+
+        mileage_rows = []
+        for mr in mileage_rows_raw:
+            if not isinstance(mr, dict):
+                continue
+            ts_val = mr.get("timestamp")
+            if ts_val is not None:
+                try:
+                    ts_num = float(ts_val)
+                    if ts_num > 1e12:
+                        ts_num /= 1000.0
+                    d_iso = datetime.fromtimestamp(ts_num, tz=timezone.utc).strftime("%Y-%m-%d")
+                    if not _in_range_date(d_iso):
+                        continue
+                except Exception:
+                    pass
+            mileage_rows.append(mr)
+
+        fuel_events = []
+        for ev in fuel_events_raw:
+            if not isinstance(ev, dict):
+                continue
+            ts_ev = (ev.get("startTime") or ev.get("endTime") or "").strip()
+            if ts_ev and not _in_range_date(ts_ev):
+                continue
+            fuel_events.append(ev)
+
+        consumption_report = {}
+        for asset_k, rows in consumption_report_raw.items():
+            if not isinstance(rows, list):
+                continue
+            kept = []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                if r.get("recordType") == "TOTAL" or not r.get("date") or _in_range_date(str(r.get("date"))):
+                    kept.append(r)
+            consumption_report[asset_k] = kept
 
         sum_by_name = {(s.get("assetName") or "").strip(): s for s in summary_rows if s.get("assetName")}
         merged_assets = []
@@ -371,14 +414,18 @@ async def get_wcl_fuel(
             "refuelLog": refuel_log,
             "refuelProgress": refuel_progress,
             "dailyBreakdown": [
-                {
-                    "date": datetime.fromtimestamp(r[0], tz=timezone.utc).strftime("%Y-%m-%d"),
-                    "consumption": round(float(r[1] or 0), 1),
-                    "engineHours": round(float(r[2] or 0) / 100.0, 2),
-                    "avgHourlyConsumption": round(float(r[3] or 0) / 100.0, 2),
-                }
-                for r in daily_rows
-                if isinstance(r, list) and len(r) >= 4 and r[0]
+                d_row
+                for d_row in (
+                    {
+                        "date": datetime.fromtimestamp(r[0], tz=timezone.utc).strftime("%Y-%m-%d"),
+                        "consumption": round(float(r[1] or 0), 1),
+                        "engineHours": round(float(r[2] or 0) / 100.0, 2),
+                        "avgHourlyConsumption": round(float(r[3] or 0) / 100.0, 2),
+                    }
+                    for r in daily_rows
+                    if isinstance(r, list) and len(r) >= 4 and r[0]
+                )
+                if _in_range_date(d_row["date"])
             ],
             "mileageScatter": mileage_rows,
             "fuelEvents": fuel_events,
@@ -426,19 +473,44 @@ async def get_asset_curve(
             _cache_set(cache_key, out)
             return out
 
-        raw_can = entry.get("canData") or []
-        raw_ign = entry.get("ignitionData") or []
+        raw_can_in = entry.get("canData") or []
+        raw_ign_in = entry.get("ignitionData") or []
+
+        # Sort chronologically ascending & strictly clip to [startDate 00:00:00, endDate 23:59:59]
+        try:
+            win_start_ms = int(datetime.strptime(f"{startDate} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+            win_end_ms = int(datetime.strptime(f"{endDate} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        except Exception:
+            win_start_ms, win_end_ms = 0, 10**16
+
+        raw_can = sorted(
+            [p for p in raw_can_in if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms],
+            key=lambda p: float(p[0]),
+        )
+        raw_ign = sorted(
+            [p for p in raw_ign_in if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms],
+            key=lambda p: float(p[0]),
+        )
         ign_tr = extract_ign_transitions(raw_ign)
+        if len(ign_tr) > 240:
+            step = max(1, len(ign_tr) // 240)
+            ign_tr_out = ign_tr[::step][:240]
+        else:
+            ign_tr_out = ign_tr
+
+        vals = [float(p[1]) for p in raw_can] if raw_can else []
         out = {
             "canData": smart_downsample(raw_can, max_pts=240),
-            "ignitionTransitions": ign_tr[:200],
-            "minValue": entry.get("minValue"),
-            "maxValue": entry.get("maxValue"),
-            "averageValue": entry.get("averageValue"),
+            "ignitionTransitions": ign_tr_out,
+            "minValue": round(min(vals), 2) if vals else entry.get("minValue"),
+            "maxValue": round(max(vals), 2) if vals else entry.get("maxValue"),
+            "averageValue": round(sum(vals) / len(vals), 2) if vals else entry.get("averageValue"),
             "totalSum": entry.get("totalSum"),
             "updatedDate": entry.get("updatedDate"),
             "rawPointCount": len(raw_can),
             "rawIgnCount": len(ign_tr),
+            "startDate": startDate,
+            "endDate": endDate,
         }
         _cache_set(cache_key, out)
         return out
