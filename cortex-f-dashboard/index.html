@@ -1159,6 +1159,44 @@
     #map-right-tabs { flex-wrap: nowrap; gap: 2px; }
     #map-right-tabs .noc-tab-btn { padding: 6px 7px; font-size: 11.5px; white-space: nowrap; }
     .trip-row.dismissed-trip { opacity: 0.45; text-decoration: line-through; }
+
+    /* Today's Refueling Progress & Dispense Log Card */
+    .rfp-summary-bar {
+      display: grid; grid-template-columns: 1.35fr 1fr 1.25fr; gap: 12px;
+      padding: 11px 14px; border-radius: 10px;
+      background: var(--cx-surface-soft); border: 1px solid var(--cx-border);
+      margin-bottom: 12px; align-items: center;
+    }
+    @media (max-width: 960px) { .rfp-summary-bar { grid-template-columns: 1fr; } }
+    .rfp-prog-track { height: 7px; border-radius: 999px; background: var(--cx-track); overflow: hidden; margin-top: 5px; }
+    .rfp-prog-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #43A566 0%, #5B5CF6 100%); transition: width 0.3s ease; }
+    .rfp-shift-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .rfp-shift-chip {
+      padding: 4px 9px; border-radius: 8px; font-size: 11px;
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .rfp-shift-chip strong { color: var(--cx-text-strong); }
+    .rfp-sensor-btn {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 9px; border-radius: 6px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--cx-primary-border); background: var(--cx-primary-soft); color: var(--cx-primary);
+      cursor: pointer; transition: all 0.14s ease; white-space: nowrap;
+    }
+    .rfp-sensor-btn:hover { background: var(--cx-primary); color: #FFFFFF; border-color: var(--cx-primary); }
+    .rfp-shift-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 960px) { .rfp-shift-cards { grid-template-columns: 1fr; } }
+    .rfp-shift-card {
+      background: var(--cx-surface-soft); border: 1px solid var(--cx-border);
+      border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .rfp-asset-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 7px; font-size: 11px;
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+      color: var(--cx-text); cursor: pointer; transition: border-color 0.14s ease;
+    }
+    .rfp-asset-chip:hover { border-color: var(--cx-primary); color: var(--cx-primary); }
   </style>
 </head>
 <body>
@@ -1274,16 +1312,16 @@
           <div class="drp-wrap" id="drp-wrap">
             <button class="drp-trigger" id="drp-trigger" onclick="toggleDatePopover(event)">
               <i data-lucide="calendar"></i>
-              <span class="mono" id="drp-label">Syncing Live 7D...</span>
+              <span class="mono" id="drp-label">Syncing Today (1D)...</span>
               <i data-lucide="chevron-down" style="width:13px;height:13px;color:var(--cx-text-muted)"></i>
             </button>
 
             <div class="drp-popover" id="drp-popover">
               <div class="drp-sec-lbl">Quick Range</div>
               <div class="drp-presets" id="preset-range-bar">
-                <button class="drp-preset-btn" data-days="1" onclick="selectDatePreset(1, this)">Today (1D)</button>
+                <button class="drp-preset-btn active" data-days="1" onclick="selectDatePreset(1, this)">Today (1D)</button>
                 <button class="drp-preset-btn" data-days="3" onclick="selectDatePreset(3, this)">Last 3D</button>
-                <button class="drp-preset-btn active" data-days="7" onclick="selectDatePreset(7, this)">Last 7D</button>
+                <button class="drp-preset-btn" data-days="7" onclick="selectDatePreset(7, this)">Last 7D</button>
                 <button class="drp-preset-btn" data-days="14" onclick="selectDatePreset(14, this)">Last 14D</button>
                 <button class="drp-preset-btn" data-days="30" onclick="selectDatePreset(30, this)">Last 30D</button>
               </div>
@@ -1311,7 +1349,65 @@
           <!-- Row 1: 6 Executive KPI Cards with Live Sparklines & Micro-Bars -->
           <div class="kpi-grid" id="overview-kpis"></div>
 
-          <!-- Row 2: 5-Mine Site Performance Leaderboard (Interactive Site Drilldown) -->
+          <!-- Row 2: Refueling Progress & Live Dispense Log ("Who got fuel today, when & how much?") -->
+          <div class="cx-card" id="refuel-progress-card" style="margin-bottom:16px;padding:16px 20px">
+            <div class="card-header" style="margin-bottom:10px">
+              <div>
+                <div class="card-title" id="rfp-title">Today's Refueling Progress &amp; Dispense Log</div>
+                <div class="card-sub" id="rfp-sub">Which assets received diesel, exact time, volume &amp; ₹ spend — click any asset or Sensor button to inspect live tank probe</div>
+              </div>
+              <div class="seg-control">
+                <button class="seg-btn active" id="rfp-tab-done" onclick="switchRefuelProgressTab('done', this)">Refueled (<span id="rfp-cnt-done">0</span>)</button>
+                <button class="seg-btn" id="rfp-tab-shift" onclick="switchRefuelProgressTab('shift', this)">By Shift</button>
+                <button class="seg-btn" id="rfp-tab-pending" onclick="switchRefuelProgressTab('pending', this)">Pending (<span id="rfp-cnt-pending">0</span>)</button>
+              </div>
+            </div>
+
+            <div class="rfp-summary-bar" id="rfp-summary-bar"></div>
+
+            <!-- Tab A: Chronological Refueled Equipment Table -->
+            <div id="rfp-pane-done" class="table-wrap" style="max-height:310px;overflow-y:auto">
+              <table class="cx-table compact">
+                <thead>
+                  <tr>
+                    <th>When (IST)</th>
+                    <th>Shift</th>
+                    <th>Equipment / Site / Class</th>
+                    <th class="num">Fuel Added</th>
+                    <th class="num">Spend (₹)</th>
+                    <th class="num">Tank Now</th>
+                    <th>Location</th>
+                    <th style="text-align:right">Sensor</th>
+                  </tr>
+                </thead>
+                <tbody id="rfp-done-tbody"></tbody>
+              </table>
+            </div>
+
+            <!-- Tab B: Shift-by-Shift Progress Breakdown -->
+            <div id="rfp-pane-shift" style="display:none">
+              <div class="rfp-shift-cards" id="rfp-shift-cards"></div>
+            </div>
+
+            <!-- Tab C: Active Equipment Not Yet Refueled (Lowest Tank First) -->
+            <div id="rfp-pane-pending" style="display:none" class="table-wrap" style="max-height:310px;overflow-y:auto">
+              <table class="cx-table compact">
+                <thead>
+                  <tr>
+                    <th>Equipment / Site / Class</th>
+                    <th class="num">Current Tank</th>
+                    <th class="num">Burned Today</th>
+                    <th class="num">Avg Rate</th>
+                    <th class="num">Est. Hrs Left</th>
+                    <th style="text-align:right">Sensor</th>
+                  </tr>
+                </thead>
+                <tbody id="rfp-pending-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Row 3: 5-Mine Site Performance Leaderboard (Interactive Site Drilldown) -->
           <div class="cx-card" style="margin-bottom:16px;padding:16px 20px">
             <div class="card-header" style="margin-bottom:10px">
               <div>
@@ -2075,9 +2171,9 @@
       return res;
     };
 
-    let RAW = (IS_WCL_USER && window.WCL_LIVE_DATA)
+    let RAW = (window.location.protocol === "file:" && IS_WCL_USER && window.WCL_LIVE_DATA)
       ? window.WCL_LIVE_DATA
-      : { assets: [], dailyBreakdown: [], mileageScatter: [], fuelEvents: [], consumptionReport: {}, chartSeries: {} };
+      : { assets: [], dailyBreakdown: [], mileageScatter: [], fuelEvents: [], consumptionReport: {}, chartSeries: {}, refuelLog: [], refuelProgress: null };
     let dieselRate = parseFloat(localStorage.getItem("cortex_f_diesel_rate") || "98.38") || 98.38;
     let kpiUnit = "both"; // "both" (Liters headline + bold ₹ INR badge) | "inr" (₹ headline)
     let activeTheme = localStorage.getItem("cortex_f_theme") || "light";
@@ -2417,6 +2513,227 @@
       switchView("command");
     }
 
+    function openSensorRefuelView(assetName) {
+      selectedAssetName = assetName;
+      switchView("command");
+      const evTab = document.getElementById("ntab-events");
+      if (evTab && typeof switchNocDataTab === "function") {
+        switchNocDataTab("events", evTab);
+      }
+      setTimeout(() => {
+        const card = document.getElementById("asset-final-step-card");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 220);
+    }
+
+    let rfpActiveTab = "done";
+    function switchRefuelProgressTab(tab, btn) {
+      rfpActiveTab = tab;
+      if (btn) {
+        btn.parentElement.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+      }
+      ["done", "shift", "pending"].forEach(t => {
+        const el = document.getElementById("rfp-pane-" + t);
+        if (el) el.style.display = t === tab ? "block" : "none";
+      });
+    }
+
+    function renderRefuelProgressCard(filteredAssets) {
+      const titleEl = document.getElementById("rfp-title");
+      const subEl = document.getElementById("rfp-sub");
+      const sumEl = document.getElementById("rfp-summary-bar");
+      const doneBody = document.getElementById("rfp-done-tbody");
+      const shiftWrap = document.getElementById("rfp-shift-cards");
+      const pendBody = document.getElementById("rfp-pending-tbody");
+      if (!sumEl || !doneBody) return;
+
+      const isToday = activeDaysCount === 1;
+      const winLbl = isToday ? "Today" : `Last ${activeDaysCount}D`;
+      if (titleEl) titleEl.textContent = isToday ? "Today's Refueling Progress & Dispense Log" : `Refueling Progress & Dispense Log (${activeDaysCount}D)`;
+      if (subEl) subEl.textContent = isToday
+        ? "Live answer to who got diesel today, when, and how much — click any asset or Sensor button to inspect its tank curve"
+        : `All diesel fills across ${RAW.dateRange?.start || ""} → ${RAW.dateRange?.end || ""} — click any asset or Sensor button to inspect its tank curve`;
+
+      const allowedNames = new Set(filteredAssets.map(a => a.name.trim().toUpperCase()));
+      const assetMap = new Map(filteredAssets.map(a => [a.name.trim().toUpperCase(), a]));
+
+      // Build normalized refuel list (prefers backend RAW.refuelLog, falls back cleanly to RAW.fuelEvents)
+      let fills = (RAW.refuelLog && RAW.refuelLog.length ? RAW.refuelLog : (RAW.fuelEvents || [])
+        .filter(e => String(e.event || "").toLowerCase().startsWith("refuel") && Number(e.volume || 0) > 0)
+        .map(e => {
+          const v = (e.vehicle || "").trim();
+          const a = assetMap.get(v.toUpperCase()) || {};
+          const st = (e.startTime || e.endTime || "").trim();
+          const hr = st.length >= 13 ? parseInt(st.slice(11, 13), 10) : 12;
+          const sid = (hr >= 6 && hr < 14) ? "S1" : (hr >= 14 && hr < 22) ? "S2" : "S3";
+          return {
+            vehicle: a.name || v,
+            site: a.site || "Unassigned",
+            assetClass: a.assetClass || "Equipment",
+            startTime: st,
+            endTime: (e.endTime || st).trim(),
+            timeClock: st.length >= 16 ? st.slice(11, 16) : "—",
+            endClock: (e.endTime || "").length >= 16 ? e.endTime.slice(11, 16) : "",
+            date: st.slice(0, 10),
+            shift: sid,
+            durationMin: null,
+            volumeL: Number(e.volume || 0),
+            currentFuelL: a.currentFuelLevel || 0,
+            consumedL: a.totalFuelConsumption || 0,
+            shortLocation: (e.address || "").split(",").slice(0, 3).join(", ").trim() || a.site || "Site"
+          };
+        })
+      ).filter(f => allowedNames.size === 0 || allowedNames.has((f.vehicle || "").trim().toUpperCase()));
+
+      fills.sort((a, b) => String(b.startTime || "").localeCompare(String(a.startTime || "")));
+
+      const refueledKeys = new Set(fills.map(f => (f.vehicle || "").trim().toUpperCase()));
+      filteredAssets.forEach(a => {
+        if ((a.refuelingCount || 0) > 0 || (a.refuelingTotal || 0) > 0) refueledKeys.add(a.name.trim().toUpperCase());
+      });
+
+      const activeAssets = filteredAssets.filter(a => (a.totalFuelConsumption || 0) > 0 || (a.refuelingTotal || 0) > 0 || (a.onHrs || 0) > 0);
+      const pendingAssets = activeAssets
+        .filter(a => !refueledKeys.has(a.name.trim().toUpperCase()))
+        .sort((a, b) => (a.currentFuelLevel || 0) - (b.currentFuelLevel || 0));
+
+      const totalVol = fills.reduce((s, f) => s + Number(f.volumeL || 0), 0);
+      const covDenom = Math.max(activeAssets.length, refueledKeys.size, 1);
+      const covPct = Math.min(100, Math.round((refueledKeys.size / covDenom) * 100));
+
+      const cntDoneEl = document.getElementById("rfp-cnt-done");
+      const cntPendEl = document.getElementById("rfp-cnt-pending");
+      if (cntDoneEl) cntDoneEl.textContent = fills.length;
+      if (cntPendEl) cntPendEl.textContent = pendingAssets.length;
+
+      // Shift breakdown buckets
+      const shiftMap = {
+        S3: { id: "S3", title: "Shift 3 · Night (22:00–06:00)", fills: [], liters: 0 },
+        S1: { id: "S1", title: "Shift 1 · Morning (06:00–14:00)", fills: [], liters: 0 },
+        S2: { id: "S2", title: "Shift 2 · Evening (14:00–22:00)", fills: [], liters: 0 }
+      };
+      fills.forEach(f => {
+        const b = shiftMap[f.shift] || shiftMap.S1;
+        b.fills.push(f);
+        b.liters += Number(f.volumeL || 0);
+      });
+
+      const latestClock = fills.length
+        ? (isToday ? `${fills[0].timeClock} IST` : `${fills[0].date.slice(5)} ${fills[0].timeClock}`)
+        : "No fills yet";
+
+      sumEl.innerHTML = `
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:12px">
+            <span style="font-weight:600;color:var(--cx-text-strong)">${refueledKeys.size} of ${activeAssets.length || filteredAssets.length} active assets refueled ${winLbl.toLowerCase()}</span>
+            <span class="mono" style="font-weight:700;color:var(--cx-green)">${covPct}%</span>
+          </div>
+          <div class="rfp-prog-track"><div class="rfp-prog-fill" style="width:${covPct}%"></div></div>
+        </div>
+        <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+          <div>
+            <div style="font-size:10px;font-weight:600;text-transform:uppercase;color:var(--cx-text-faint)">Dispensed ${winLbl}</div>
+            <div class="tabular" style="font-size:15.5px;font-weight:700;color:var(--cx-green)">${Math.round(totalVol).toLocaleString()} L <span style="font-size:11.5px;font-weight:600;color:var(--cx-text-muted)">· ${fmtINR(totalVol)}</span></div>
+          </div>
+          <div>
+            <div style="font-size:10px;font-weight:600;text-transform:uppercase;color:var(--cx-text-faint)">Latest Fill</div>
+            <div class="mono" style="font-size:12.5px;font-weight:600;color:var(--cx-text-strong)">${latestClock}</div>
+          </div>
+        </div>
+        <div class="rfp-shift-pills">
+          ${["S1", "S2", "S3"].map(sid => {
+            const b = shiftMap[sid];
+            return `<span class="rfp-shift-chip"><strong>${sid}</strong> <span class="mono">${b.fills.length} fills · ${Math.round(b.liters).toLocaleString()} L</span></span>`;
+          }).join("")}
+        </div>
+      `;
+
+      // Tab A: Refueled Equipment Table
+      const maxFill = fills.length ? Math.max(...fills.map(f => Number(f.volumeL || 0)), 1) : 1;
+      doneBody.innerHTML = fills.length ? fills.map(f => {
+        const esc = (f.vehicle || "").replace(/'/g, "\\'");
+        const a = assetMap.get((f.vehicle || "").trim().toUpperCase()) || {};
+        const curL = a.currentFuelLevel ?? f.currentFuelL ?? 0;
+        const pctW = Math.min(100, Math.round((Number(f.volumeL || 0) / maxFill) * 100));
+        const timeStr = isToday
+          ? `${f.timeClock}${f.endClock && f.endClock !== f.timeClock ? "–" + f.endClock : ""} IST`
+          : `${(f.date || "").slice(5)} · ${f.timeClock}`;
+        return `
+          <tr class="clickable" onclick="openSensorRefuelView('${esc}')">
+            <td class="mono" style="font-size:12px;white-space:nowrap">
+              <strong>${timeStr}</strong>
+              ${f.durationMin ? `<div style="font-size:10px;color:var(--cx-text-faint)">${f.durationMin} min fill</div>` : ""}
+            </td>
+            <td><span class="badge ${f.shift === "S1" ? "badge-indigo" : f.shift === "S2" ? "badge-teal" : "badge-neutral"}">${f.shift}</span></td>
+            <td>
+              <div style="font-weight:600;font-size:12.5px;color:var(--cx-text-strong)">${f.vehicle}</div>
+              <div style="font-size:10.5px;color:var(--cx-text-muted)">${f.site} · ${f.assetClass}</div>
+            </td>
+            <td class="num">
+              <strong style="color:var(--cx-green);font-size:13px">+${Number(f.volumeL || 0).toFixed(1)} L</strong>
+              <div style="height:4px;width:72px;margin-left:auto;margin-top:3px;border-radius:4px;background:var(--cx-track);overflow:hidden">
+                <div style="height:100%;width:${pctW}%;background:#43A566"></div>
+              </div>
+            </td>
+            <td class="num mono" style="font-weight:600">${fmtINR(f.volumeL)}</td>
+            <td class="num mono">${curL > 0 ? Math.round(curL) + " L" : "—"}</td>
+            <td style="font-size:11px;color:var(--cx-text-muted);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(f.address || "").replace(/"/g, "&quot;")}">${f.shortLocation || f.site}</td>
+            <td style="text-align:right">
+              <button class="rfp-sensor-btn" onclick="event.stopPropagation();openSensorRefuelView('${esc}')" title="Open live tank sensor &amp; refuel curve">Sensor ↗</button>
+            </td>
+          </tr>`;
+      }).join("") : `<tr><td colspan="8" style="text-align:center;padding:22px;color:var(--cx-text-muted)">No refueling events detected in this window yet.</td></tr>`;
+
+      // Tab B: Shift-by-Shift Breakdown Cards
+      if (shiftWrap) {
+        shiftWrap.innerHTML = ["S1", "S2", "S3"].map(sid => {
+          const b = shiftMap[sid];
+          return `
+            <div class="rfp-shift-card">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span style="font-size:12.5px;font-weight:700;color:var(--cx-text-strong)">${b.title}</span>
+                <span class="badge ${b.fills.length ? "badge-positive" : "badge-neutral"}">${b.fills.length} fill${b.fills.length === 1 ? "" : "s"}</span>
+              </div>
+              <div style="display:flex;align-items:baseline;gap:10px">
+                <span class="tabular" style="font-size:20px;font-weight:700;color:var(--cx-green)">${Math.round(b.liters).toLocaleString()} L</span>
+                <span class="mono" style="font-size:12px;color:var(--cx-text-muted)">${fmtINR(b.liters)}</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:5px">
+                ${b.fills.length ? b.fills.slice(0, 10).map(f => {
+                  const esc = (f.vehicle || "").replace(/'/g, "\\'");
+                  return `<button class="rfp-asset-chip" onclick="openSensorRefuelView('${esc}')"><span>${f.vehicle}</span><strong style="color:var(--cx-green)">+${Math.round(f.volumeL)}L</strong><span class="mono" style="font-size:10px;opacity:.7">${f.timeClock}</span></button>`;
+                }).join("") : `<span style="font-size:11.5px;color:var(--cx-text-faint)">No refuels recorded in ${sid} yet.</span>`}
+              </div>
+            </div>`;
+        }).join("");
+      }
+
+      // Tab C: Active Equipment Not Yet Refueled (Sorted by Lowest Current Tank!)
+      if (pendBody) {
+        pendBody.innerHTML = pendingAssets.length ? pendingAssets.map(a => {
+          const esc = a.name.replace(/'/g, "\\'");
+          const rate = a.avgHourlyConsumption > 0 && a.avgHourlyConsumption < 65 ? a.avgHourlyConsumption : 0;
+          const hrsLeft = rate > 0 && a.currentFuelLevel > 0 ? (a.currentFuelLevel / rate) : null;
+          const lowTone = hrsLeft !== null && hrsLeft < 4 ? "var(--cx-red)" : hrsLeft !== null && hrsLeft < 8 ? "var(--cx-orange)" : "var(--cx-text-strong)";
+          return `
+            <tr class="clickable" onclick="openSensorRefuelView('${esc}')">
+              <td>
+                <div style="font-weight:600;font-size:12.5px;color:var(--cx-text-strong)">${a.name}</div>
+                <div style="font-size:10.5px;color:var(--cx-text-muted)">${a.site} · ${a.assetClass}</div>
+              </td>
+              <td class="num mono" style="font-weight:700;color:${a.currentFuelLevel < 120 ? "var(--cx-red)" : "var(--cx-text-strong)"}">${Math.round(a.currentFuelLevel)} L</td>
+              <td class="num mono">${a.totalFuelConsumption.toFixed(1)} L</td>
+              <td class="num mono">${rate > 0 ? rate.toFixed(1) + " L/hr" : "—"}</td>
+              <td class="num mono" style="font-weight:700;color:${lowTone}">${hrsLeft !== null ? "~" + hrsLeft.toFixed(1) + " hrs" : "—"}</td>
+              <td style="text-align:right">
+                <button class="rfp-sensor-btn" onclick="event.stopPropagation();openSensorRefuelView('${esc}')">Sensor ↗</button>
+              </td>
+            </tr>`;
+        }).join("") : `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--cx-green);font-weight:600">All active equipment in this filter have already been refueled!</td></tr>`;
+      }
+    }
+
     function getFilteredAssets() {
       const site = document.getElementById("filter-site").value;
       const cls = document.getElementById("filter-class").value;
@@ -2526,6 +2843,7 @@
       const totalRefuelCnt = list.reduce((s, a) => s + a.refuelingCount, 0);
       const totalOnHand = list.reduce((s, a) => s + Math.max(0, a.currentFuelLevel), 0);
       const totalOnHrs = list.reduce((s, a) => s + a.onHrs, 0);
+      renderRefuelProgressCard(list);
       const totalIdleHrs = list.reduce((s, a) => s + a.idleHrs, 0);
       const avgRate = totalOnHrs > 0 ? totalConsumed / totalOnHrs : 0;
       const driftCount = list.filter(a => a.isDrift).length;
@@ -2861,7 +3179,8 @@
         </div>
       `).join("") || `<div style="padding:18px;text-align:center;color:var(--cx-text-muted)">All sensors clean for current filter.</div>`;
 
-      renderTrend("daily");
+      const defaultTrendMode = activeDaysCount === 1 ? "site" : "daily";
+      renderTrend(defaultTrendMode, document.getElementById(defaultTrendMode === "site" ? "tr-btn-site" : "tr-btn-daily"));
       lucide.createIcons();
     }
 
@@ -4049,8 +4368,8 @@
       populateFilters();
       applyTheme(activeTheme, false);
       applyFilters();
-      // Always pull fresh live 7D IST data from api.cognecto.com on load (never stay stuck on static snapshot!)
-      fetchLiveDateRange(fmtIstDate(-6), fmtIstDate(0), "7D", false);
+      // Default Dashboard timeline to Today (1D) so managers immediately see today's refueling progress & burn!
+      fetchLiveDateRange(fmtIstDate(0), fmtIstDate(0), "Today (1D)", false);
       lucide.createIcons();
     });
   </script>

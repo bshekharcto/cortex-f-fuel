@@ -263,12 +263,113 @@ async def get_wcl_fuel(
                 },
             })
 
+        # Build enriched Refueling Progress & Dispense Log (handles trimmed names & live events missing startTime)
+        asset_by_key = {a["name"].strip().upper(): a for a in merged_assets if a.get("name")}
+        refuel_log = []
+        shift_refuels = {
+            "S1": {"label": "Shift 1 (06:00–14:00)", "fills": 0, "liters": 0.0, "assets": set()},
+            "S2": {"label": "Shift 2 (14:00–22:00)", "fills": 0, "liters": 0.0, "assets": set()},
+            "S3": {"label": "Shift 3 (22:00–06:00)", "fills": 0, "liters": 0.0, "assets": set()},
+        }
+        refueled_asset_keys = set()
+
+        for ev in fuel_events:
+            ev_type = str(ev.get("event") or "").strip()
+            if not ev_type.lower().startswith("refuel"):
+                continue
+            veh = (ev.get("vehicle") or "").strip()
+            vk = veh.upper()
+            st_s = (ev.get("startTime") or "").strip()
+            en_s = (ev.get("endTime") or "").strip()
+            ts_primary = st_s or en_s
+            vol = round(float(ev.get("volume") or 0.0), 1)
+            if vol <= 0:
+                continue
+
+            hr_val = None
+            dur_min = None
+            try:
+                if ts_primary:
+                    dt_p = datetime.strptime(ts_primary[:19], "%Y-%m-%d %H:%M:%S")
+                    hr_val = dt_p.hour
+                if st_s and en_s:
+                    dt0 = datetime.strptime(st_s[:19], "%Y-%m-%d %H:%M:%S")
+                    dt1 = datetime.strptime(en_s[:19], "%Y-%m-%d %H:%M:%S")
+                    dur_min = max(0.5, round((dt1 - dt0).total_seconds() / 60.0, 1))
+            except Exception:
+                pass
+
+            sid = "S1" if (hr_val is not None and 6 <= hr_val < 14) else ("S2" if (hr_val is not None and 14 <= hr_val < 22) else "S3")
+            shift_refuels[sid]["fills"] += 1
+            shift_refuels[sid]["liters"] += vol
+            if vk:
+                shift_refuels[sid]["assets"].add(vk)
+                refueled_asset_keys.add(vk)
+
+            am = asset_by_key.get(vk, {})
+            addr_raw = (ev.get("address") or "").strip()
+            addr_parts = [p.strip() for p in addr_raw.split(",") if p.strip() and not p.strip().isdigit() and p.strip().lower() != "india"]
+            short_loc = ", ".join(addr_parts[:3]) if addr_parts else (am.get("site") or "Site")
+
+            refuel_log.append({
+                "assetId": am.get("id"),
+                "vehicle": am.get("name") or veh,
+                "site": am.get("site") or "Unassigned",
+                "assetClass": am.get("assetClass") or "Equipment",
+                "startTime": st_s or en_s,
+                "endTime": en_s or st_s,
+                "timeClock": ts_primary[11:16] if len(ts_primary) >= 16 else "—",
+                "endClock": en_s[11:16] if len(en_s) >= 16 else "",
+                "date": ts_primary[:10] if len(ts_primary) >= 10 else startDate,
+                "shift": sid,
+                "durationMin": dur_min,
+                "volumeL": vol,
+                "currentFuelL": am.get("currentFuelLevel", 0),
+                "initialFuelL": am.get("initialFuelLevel", 0),
+                "consumedL": am.get("totalFuelConsumption", 0),
+                "address": addr_raw,
+                "shortLocation": short_loc,
+            })
+
+        refuel_log.sort(key=lambda x: x["startTime"], reverse=True)
+        # Include any asset with summary refuelingCount > 0 even if event feed missed it
+        for a in merged_assets:
+            if (a.get("refuelingCount") or 0) > 0 or (a.get("refuelingTotal") or 0) > 0:
+                refueled_asset_keys.add(a["name"].strip().upper())
+
+        active_fleet_cnt = sum(
+            1 for a in merged_assets
+            if (a.get("totalFuelConsumption") or 0) > 0 or (a.get("refuelingTotal") or 0) > 0 or (a.get("engineOnSec") or 0) > 0
+        )
+
+        refuel_progress = {
+            "refueledAssetCount": len(refueled_asset_keys),
+            "activeAssetCount": active_fleet_cnt,
+            "totalFleetCount": len(merged_assets),
+            "totalFills": len(refuel_log),
+            "totalRefueledL": round(sum(r["volumeL"] for r in refuel_log), 1),
+            "coveragePct": round((len(refueled_asset_keys) / max(1, active_fleet_cnt)) * 100.0, 1) if active_fleet_cnt else 0.0,
+            "latestFillTime": refuel_log[0]["startTime"] if refuel_log else "",
+            "byShift": [
+                {
+                    "id": sid,
+                    "label": shift_refuels[sid]["label"],
+                    "fills": shift_refuels[sid]["fills"],
+                    "liters": round(shift_refuels[sid]["liters"], 1),
+                    "assetsCount": len(shift_refuels[sid]["assets"]),
+                }
+                for sid in ("S1", "S2", "S3")
+            ],
+        }
+
         payload = {
             "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "dateRange": {"start": startDate, "end": endDate, "eventsStart": startDate},
-            "tenant": "WCL (Western Coalfields Limited)",
+            "tenant": scope if scope != "default" else "WCL (Western Coalfields Limited)",
             "source": "Live Cognecto Beta API (api.cognecto.com)",
             "assets": merged_assets,
+            "refuelLog": refuel_log,
+            "refuelProgress": refuel_progress,
             "dailyBreakdown": [
                 {
                     "date": datetime.fromtimestamp(r[0], tz=timezone.utc).strftime("%Y-%m-%d"),
