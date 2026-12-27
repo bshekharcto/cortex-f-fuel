@@ -24,6 +24,7 @@ from core.cache import BoundedTTLCache  # noqa: E402
 from core.crypto import sign_app_jwt  # noqa: E402
 from core.forensics import (  # noqa: E402
     classify_raw_packet_spikes,
+    detect_raw_chart_drains,
     evaluate_drain_forensics,
     make_drain_case_key,
     shift_from_clock,
@@ -298,3 +299,44 @@ def test_raw_packet_slosh_recovery_classifier():
     assert pkts[4]["tag"] == "Sustained Drop"
     assert pkts[6]["tag"] == "Refuel"
     assert (refuels, drops, slosh) == (1, 1, 2)
+
+
+def test_realtime_raw_chart_drain_detector_catches_sustained_and_ignores_slosh():
+    # Real sustained -24.5L withdrawal in 60s (modeled on Fortune 2026-12-27 11:45:15)
+    t0 = 1_798_371_915_000  # 2026-12-27 11:45:15 UTC-encoded IST
+    chart_map = {
+        "HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {
+            "canData": [
+                [t0 - 120_000, 507.3],
+                [t0 - 60_000, 507.3],
+                [t0, 507.3],
+                [t0 + 30_000, 486.9],
+                [t0 + 60_000, 482.7],
+                [t0 + 240_000, 482.4],
+                [t0 + 480_000, 482.6],
+                [t0 + 720_000, 483.0],
+            ]
+        },
+        "SLOSH EXCAVATOR": {
+            "canData": [
+                [t0 - 60_000, 541.0],
+                [t0, 541.0],
+                [t0 + 30_000, 520.0],
+                [t0 + 180_000, 545.0],
+                [t0 + 360_000, 546.0],
+                [t0 + 540_000, 544.0],
+            ]
+        },
+    }
+    found = detect_raw_chart_drains(chart_map, [], start_date="2026-12-27", end_date="2026-12-27")
+    assert len(found) == 1
+    assert found[0]["vehicle"] == "HYDRAULIC EXCAVATOR -Zaxis 370GI-6"
+    assert found[0]["volume"] >= 24.0
+    assert found[0]["source"] == "cortex_live_lls"
+
+    # Deduplicates cleanly when Beta /omnicomm/fuel-events already reported it
+    dup = detect_raw_chart_drains(
+        chart_map,
+        [{"vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", "event": "Draining", "startTime": found[0]["startTime"], "volume": 24.5}],
+    )
+    assert dup == []

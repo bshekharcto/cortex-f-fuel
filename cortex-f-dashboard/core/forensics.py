@@ -248,3 +248,120 @@ def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 1
                 refuel_spikes += 1
 
     return refuel_spikes, drop_spikes, slosh_spikes
+
+
+def detect_raw_chart_drains(
+    chart_map: dict[str, Any],
+    existing_events: list[dict[str, Any]] | None = None,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    min_loss_l: float = 15.0,
+    min_rate_lhr: float = 300.0,
+) -> list[dict[str, Any]]:
+    """
+    Real-time raw-LLS drain detector on /omnicomm/chartData so Cortex-F catches actual sustained
+    withdrawals immediately even when Cognecto Beta's batch /omnicomm/fuel-events hasn't synced yet.
+    Strict anti-slosh filters (high velocity + low median & peak recovery) reject excavator tilt dips.
+    Deduplicates against any existing Beta drain within +/-20 min on the same vehicle.
+    """
+    from datetime import timezone
+
+    if not isinstance(chart_map, dict):
+        return []
+
+    existing_drains: list[tuple[str, int]] = []
+    for ev in (existing_events or []):
+        if not isinstance(ev, dict):
+            continue
+        if not str(ev.get("event") or "").strip().lower().startswith("drain"):
+            continue
+        veh_k = str(ev.get("vehicle") or "").strip().upper()
+        st_s = str(ev.get("startTime") or ev.get("endTime") or "").strip()[:19]
+        try:
+            ts_ms = int(datetime.strptime(st_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+            existing_drains.append((veh_k, ts_ms))
+        except Exception:
+            pass
+
+    detected: list[dict[str, Any]] = []
+    for raw_name, entry in chart_map.items():
+        if not isinstance(entry, dict):
+            continue
+        can_pts = entry.get("canData") or []
+        if len(can_pts) < 6:
+            continue
+        veh = str(raw_name).strip()
+        veh_k = veh.upper()
+        pts = sorted(
+            [(int(p[0]), float(p[1])) for p in can_pts if isinstance(p, (list, tuple)) and len(p) >= 2],
+            key=lambda x: x[0],
+        )
+        n = len(pts)
+        i = 0
+        while i < n:
+            t0, v0 = pts[i]
+            best_j = None
+            min_v = v0
+            for j in range(i + 1, n):
+                dt_s = (pts[j][0] - t0) / 1000.0
+                if dt_s > 240.0:
+                    break
+                if pts[j][1] < min_v:
+                    min_v = pts[j][1]
+                    best_j = j
+
+            if best_j is not None and (v0 - min_v) >= min_loss_l:
+                pre_vals = [pts[k][1] for k in range(max(0, i - 15), i + 1) if (t0 - pts[k][0]) <= 300_000]
+                pre_base = _median(pre_vals) if pre_vals else v0
+                st_i = i
+                while st_i + 1 < best_j and pts[st_i + 1][1] >= pre_base - 1.5:
+                    st_i += 1
+                t_st = pts[st_i][0]
+                t_en = pts[best_j][0]
+                dur_s = max(30.0, (t_en - t_st) / 1000.0)
+                obs_drop = pre_base - min_v
+                rate_lhr = obs_drop / (dur_s / 3600.0)
+
+                if obs_drop >= min_loss_l and rate_lhr >= min_rate_lhr:
+                    post_all = [pts[k][1] for k in range(best_j + 1, n) if 60_000 <= (pts[k][0] - t_en) <= 1_200_000]
+                    post_late = [pts[k][1] for k in range(best_j + 1, n) if 180_000 <= (pts[k][0] - t_en) <= 1_500_000]
+                    check_vals = post_late if len(post_late) >= 3 else (post_all if len(post_all) >= 2 else [])
+                    if check_vals:
+                        settled = _median(check_vals)
+                        post_peak = max(post_all) if post_all else settled
+                        net_loss = pre_base - settled
+                        med_rec_pct = ((settled - min_v) / max(obs_drop, 1.0)) * 100.0
+                        peak_rec_pct = ((post_peak - min_v) / max(obs_drop, 1.0)) * 100.0
+
+                        if net_loss >= min_loss_l and med_rec_pct < 30.0 and peak_rec_pct < 35.0:
+                            # Expand end timestamp by up to 60s if drop continued slightly after initial plunge
+                            ext_en = t_en
+                            for k in range(best_j + 1, min(n, best_j + 5)):
+                                if (pts[k][0] - t_en) <= 90_000 and pts[k][1] < min_v:
+                                    min_v = pts[k][1]
+                                    ext_en = pts[k][0]
+                            s0 = datetime.fromtimestamp(t_st / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                            s1 = datetime.fromtimestamp(max(ext_en, t_st + 30_000) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                            d_iso = s0[:10]
+                            in_range = (not start_date or d_iso >= start_date) and (not end_date or d_iso <= end_date)
+                            is_dup = any(
+                                ev_vk == veh_k and abs(ev_ms - t_st) <= 20 * 60_000
+                                for ev_vk, ev_ms in existing_drains
+                            )
+                            if in_range and not is_dup:
+                                existing_drains.append((veh_k, t_st))
+                                detected.append({
+                                    "vehicle": veh,
+                                    "event": "Draining (Live Sensor)",
+                                    "startTime": s0,
+                                    "endTime": s1,
+                                    "volume": round(net_loss, 1),
+                                    "address": "Live LLS Sensor Detection",
+                                    "source": "cortex_live_lls",
+                                })
+                            while i < n and pts[i][0] <= ext_en + 900_000:
+                                i += 1
+                            continue
+            i += 1
+    return detected

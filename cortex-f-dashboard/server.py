@@ -32,6 +32,7 @@ from core.iam_db import IAMDatabase  # noqa: E402
 from core.iam_routes import build_iam_router  # noqa: E402
 from core.forensics import (  # noqa: E402
     classify_raw_packet_spikes,
+    detect_raw_chart_drains,
     evaluate_drain_forensics,
     make_case_display_id,
     make_drain_case_key,
@@ -300,6 +301,39 @@ async def get_wcl_fuel(
             if ts_ev and not _in_range_date(ts_ev):
                 continue
             fuel_events.append(ev)
+
+        # Real-time raw LLS drain supplement when active window includes recent/today's live stream
+        today_ist_s = datetime.now(IST_TZ).strftime("%Y-%m-%d")
+        yest_ist_s = (datetime.now(IST_TZ) - timedelta(days=1)).strftime("%Y-%m-%d")
+        if asset_ids and end_s >= yest_ist_s:
+            live_d_start = max(start_s, yest_ist_s)
+            live_q_start = (
+                datetime.strptime(f"{live_d_start} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
+            ).strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                live_cd = await client.request(
+                    "POST",
+                    "/omnicomm/chartData",
+                    json_body={
+                        "parameter": "Fuel Tank (in ltr)",
+                        "status": "Normal",
+                        "startDateTime": live_q_start,
+                        "endDateTime": f"{min(end_s, today_ist_s)} 23:59:59",
+                        "assetIds": asset_ids[:80],
+                    },
+                    incoming_auth=authorization,
+                )
+                if isinstance(live_cd, dict):
+                    live_drains = detect_raw_chart_drains(
+                        live_cd,
+                        fuel_events,
+                        start_date=start_s,
+                        end_date=end_s,
+                    )
+                    if live_drains:
+                        fuel_events.extend(live_drains)
+            except Exception:
+                pass
 
         consumption_report = {}
         for asset_k, rows in consumption_report_raw.items():
@@ -1018,6 +1052,10 @@ async def get_tv_monitor(
         sum3_rows = sum3_res if isinstance(sum3_res, list) else []
         fuel_events = ev_res if isinstance(ev_res, list) else []
         chart_map = chart_res if isinstance(chart_res, dict) else {}
+        if chart_map:
+            live_tv_drains = detect_raw_chart_drains(chart_map, fuel_events, start_date=yest_str, end_date=today_str)
+            if live_tv_drains:
+                fuel_events = list(fuel_events) + live_tv_drains
 
         # Determine latest telemetry timestamp (IST wall-clock) & active operational day
         all_ts_ms = []
@@ -3070,7 +3108,35 @@ async def get_drain_list(
         if isinstance(evs_res, HTTPException):
             raise evs_res
         asset_list = assets if isinstance(assets, list) else []
-        ev_list = evs_res if isinstance(evs_res, list) else []
+        ev_list = list(evs_res) if isinstance(evs_res, list) else []
+
+        # Supplement with live raw LLS drain detection for recent/today's stream (catches drains before Beta batch sync!)
+        today_ist_s = datetime.now(IST_TZ).strftime("%Y-%m-%d")
+        recent_start = max(start_s, (datetime.now(IST_TZ) - timedelta(days=1)).strftime("%Y-%m-%d"))
+        if asset_list and end_s >= recent_start:
+            aids_scan = [a["id"] for a in asset_list if a.get("id")][:80]
+            q_st_live = (
+                datetime.strptime(f"{recent_start} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
+            ).strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                cd_live = await client.request(
+                    "POST",
+                    "/omnicomm/chartData",
+                    json_body={
+                        "parameter": "Fuel Tank (in ltr)",
+                        "status": "Normal",
+                        "startDateTime": q_st_live,
+                        "endDateTime": f"{min(end_s, today_ist_s)} 23:59:59",
+                        "assetIds": aids_scan,
+                    },
+                    incoming_auth=authorization,
+                )
+                if isinstance(cd_live, dict):
+                    live_drains = detect_raw_chart_drains(cd_live, ev_list, start_date=start_s, end_date=end_s)
+                    if live_drains:
+                        ev_list.extend(live_drains)
+            except Exception:
+                pass
 
         asset_by_key = {(a.get("name") or "").strip().upper(): a for a in asset_list if a.get("name")}
         raw_drains = []
