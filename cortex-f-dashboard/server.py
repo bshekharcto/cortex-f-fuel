@@ -963,6 +963,13 @@ async def get_tv_monitor(
         today_str = now_ist.strftime("%Y-%m-%d")
         yest_str = (now_ist - timedelta(days=1)).strftime("%Y-%m-%d")
         start_3d = (now_ist - timedelta(days=2)).strftime("%Y-%m-%d")
+        chart_start_utc_str = (
+            datetime.strptime(f"{yest_str} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
+        ).strftime("%Y-%m-%d %H:%M:%S")
+
+        def _chart_ms_to_ist(ts_ms: int) -> datetime:
+            """Cognecto /omnicomm/chartData encodes IST wall-clock as UTC epoch ms."""
+            return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).replace(tzinfo=ist)
 
         assets = await _get_omnicomm_assets(authorization, force_refresh=refresh)
         asset_ids = [a["id"] for a in assets if a.get("id")]
@@ -989,7 +996,7 @@ async def get_tv_monitor(
                 json_body={
                     "parameter": "Fuel Tank (in ltr)",
                     "status": "Normal",
-                    "startDateTime": f"{yest_str} 00:00:00",
+                    "startDateTime": chart_start_utc_str,
                     "endDateTime": f"{today_str} 23:59:59",
                     "assetIds": asset_ids,
                 },
@@ -1010,7 +1017,7 @@ async def get_tv_monitor(
         fuel_events = ev_res if isinstance(ev_res, list) else []
         chart_map = chart_res if isinstance(chart_res, dict) else {}
 
-        # Determine active operational day: use today if it has data, else latest date present in chart_map
+        # Determine latest telemetry timestamp (IST wall-clock) & active operational day
         all_ts_ms = []
         for entry in chart_map.values():
             if isinstance(entry, dict) and entry.get("canData"):
@@ -1018,16 +1025,24 @@ async def get_tv_monitor(
                     if isinstance(p, (list, tuple)) and len(p) >= 2:
                         all_ts_ms.append(int(p[0]))
         if all_ts_ms:
-            latest_dt_ist = datetime.fromtimestamp(max(all_ts_ms) / 1000.0, tz=ist)
+            latest_dt_ist = min(_chart_ms_to_ist(max(all_ts_ms)), now_ist)
         else:
             latest_dt_ist = now_ist
 
         # India Mining Operational Day runs 06:00 IST -> 06:00 IST next morning:
         # Shift 1 (Morning): 06:00 - 14:00 | Shift 2 (Evening): 14:00 - 22:00 | Shift 3 (Night): 22:00 - 06:00
-        if latest_dt_ist.hour >= 6:
-            op_day_start = datetime(latest_dt_ist.year, latest_dt_ist.month, latest_dt_ist.day, 6, 0, 0, tzinfo=ist)
+        if now_ist.hour >= 6:
+            today_op_start = datetime(now_ist.year, now_ist.month, now_ist.day, 6, 0, 0, tzinfo=ist)
         else:
-            yest_dt = latest_dt_ist - timedelta(days=1)
+            y_now = now_ist - timedelta(days=1)
+            today_op_start = datetime(y_now.year, y_now.month, y_now.day, 6, 0, 0, tzinfo=ist)
+
+        # Always use the real India wall-clock shift whenever the tenant has live data today (or no stale archive)
+        ref_dt_ist = now_ist if (not all_ts_ms or latest_dt_ist >= (today_op_start - timedelta(hours=8))) else latest_dt_ist
+        if ref_dt_ist.hour >= 6:
+            op_day_start = datetime(ref_dt_ist.year, ref_dt_ist.month, ref_dt_ist.day, 6, 0, 0, tzinfo=ist)
+        else:
+            yest_dt = ref_dt_ist - timedelta(days=1)
             op_day_start = datetime(yest_dt.year, yest_dt.month, yest_dt.day, 6, 0, 0, tzinfo=ist)
         op_day_str = op_day_start.strftime("%Y-%m-%d")
         prev_day_start = op_day_start - timedelta(days=1)
@@ -1049,8 +1064,8 @@ async def get_tv_monitor(
             """0..23 offset from 06:00 IST operational day start."""
             return (dt_obj.hour - 6) % 24
 
-        cur_hr = latest_dt_ist.hour
-        cur_slot = dt_to_op_slot(latest_dt_ist)
+        cur_hr = ref_dt_ist.hour
+        cur_slot = dt_to_op_slot(ref_dt_ist)
         current_shift_id = hr_to_shift(cur_hr)
         shift_order = ["S1", "S2", "S3"]
         cur_idx = shift_order.index(current_shift_id)
@@ -1124,7 +1139,7 @@ async def get_tv_monitor(
                 delta = v0 - v1  # positive = true fuel consumed (negative = refuel rise, ignored here)
                 # Cap physical burn at 45 L/hr per machine to reject calibration glitches/drains
                 if 0.2 < delta <= (45.0 * dt_hr):
-                    dt_ist = datetime.fromtimestamp(t1 / 1000.0, tz=ist)
+                    dt_ist = _chart_ms_to_ist(t1)
                     sid = hr_to_shift(dt_ist.hour)
                     sh_idx = dt_to_shift_hr_idx(dt_ist, sid)
                     if dt_ist >= op_day_start:
@@ -1143,7 +1158,7 @@ async def get_tv_monitor(
                 t1, _ = igns[i]
                 dt_hr = (t1 - t0) / 3600000.0
                 if st0 == 1 and 0 < dt_hr <= 2.0:
-                    dt_ist = datetime.fromtimestamp(t1 / 1000.0, tz=ist)
+                    dt_ist = _chart_ms_to_ist(t1)
                     sid = hr_to_shift(dt_ist.hour)
                     sh_idx = dt_to_shift_hr_idx(dt_ist, sid)
                     if dt_ist >= op_day_start:
@@ -1267,7 +1282,7 @@ async def get_tv_monitor(
         prv_s = shifts_yest[prev_shift_id] if prev_shift_is_yesterday else shifts_today[prev_shift_id]
 
         # Build fair 8-hour Head-to-Head Shift Pace Race (Current Shift Hr 1..N vs Previous Shift Hr 1..8)
-        elapsed_shift_hrs = dt_to_shift_hr_idx(latest_dt_ist, current_shift_id) + 1  # 1..8
+        elapsed_shift_hrs = dt_to_shift_hr_idx(ref_dt_ist, current_shift_id) + 1  # 1..8
         cur_hr_burns = shift_hr_burn_today[current_shift_id]
         prv_hr_burns = shift_hr_burn_yest[prev_shift_id] if prev_shift_is_yesterday else shift_hr_burn_today[prev_shift_id]
         cur_hr_eng = shift_hr_hrs_today[current_shift_id]
