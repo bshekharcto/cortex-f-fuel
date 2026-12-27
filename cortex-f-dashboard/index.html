@@ -689,13 +689,16 @@
     }
     .noc-rail-list {
       overflow-y: auto;
-      padding: 8px;
+      padding: 6px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 2px;
     }
     .noc-eq-item {
-      padding: 9px 10px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 8px;
       border-radius: 8px;
       border: 1px solid transparent;
       background: transparent;
@@ -703,16 +706,59 @@
       text-align: left;
       width: 100%;
       color: var(--cx-text);
-      transition: all 0.14s ease;
+      font-family: inherit;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
     .noc-eq-item:hover { background: var(--cx-surface-soft); }
     .noc-eq-item.active {
       background: var(--cx-primary-soft);
       border-color: var(--cx-primary-border);
     }
+    .noc-eq-ico {
+      position: relative;
+      width: 28px; height: 28px;
+      border-radius: 7px;
+      background: var(--cx-surface-soft);
+      border: 1px solid var(--cx-border);
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      color: var(--cx-text-muted);
+      transition: all 0.12s ease;
+    }
+    .noc-eq-item.active .noc-eq-ico {
+      background: var(--cx-surface);
+      border-color: var(--cx-primary-border);
+      color: var(--cx-primary);
+    }
+    .noc-eq-ico .status-dot {
+      position: absolute;
+      right: -2px; bottom: -2px;
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      border: 1.5px solid var(--cx-surface);
+    }
+    .noc-eq-body { flex: 1; min-width: 0; }
     .noc-eq-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .noc-eq-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .noc-eq-sub { font-size: 11px; color: var(--cx-text-muted); display: flex; justify-content: space-between; margin-top: 3px; }
+    .noc-eq-name {
+      font-size: 11.8px; font-weight: 500;
+      letter-spacing: -0.005em;
+      color: var(--cx-text);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .noc-eq-item.active .noc-eq-name { font-weight: 600; color: var(--cx-primary); }
+    .noc-eq-fuel {
+      font-size: 11px; font-weight: 500;
+      color: var(--cx-text-muted);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .noc-eq-item.active .noc-eq-fuel { color: var(--cx-primary); font-weight: 600; }
+    .noc-eq-sub {
+      font-size: 10.5px; color: var(--cx-text-faint);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-top: 1px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
     .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 
     .noc-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -4546,6 +4592,19 @@
       if (tab === "packets") requestAnimationFrame(() => loadNocPackets(false));
     }
 
+    function inferNocEquipCategory(a) {
+      const txt = `${a.assetClass || ""} ${a.name || ""}`.toLowerCase();
+      if (/tipper|dumper|dump truck|hyva|hauler/.test(txt)) return "tipper";
+      if (/excav|shovel|backhoe|poclain|zaxis|hitachi/.test(txt)) return "excavator";
+      if (/drill|dril/.test(txt)) return "drill";
+      if (/dozer|bull/.test(txt)) return "dozer";
+      if (/grader/.test(txt)) return "grader";
+      if (/water|tanker|sprinkler|bowser/.test(txt)) return "tanker";
+      if (/crane/.test(txt)) return "crane";
+      if (/loader|wheel/.test(txt)) return "loader";
+      return "other";
+    }
+
     function renderNocRail() {
       const q = (document.getElementById("noc-search").value || "").trim().toLowerCase();
       const sorted = [...ASSETS]
@@ -4553,24 +4612,32 @@
           if (nocRailFilter === "DRAIN" && a.drain14dVol <= 0) return false;
           if (nocRailFilter === "DRIFT" && !a.isDrift) return false;
           if (nocRailFilter === "ACTIVE" && a.totalFuelConsumption <= 0) return false;
-          return !q || a.name.toLowerCase().includes(q) || (a.imei || "").toLowerCase().includes(q) || a.site.toLowerCase().includes(q);
+          return !q || a.name.toLowerCase().includes(q) || (a.imei || "").toLowerCase().includes(q) || a.site.toLowerCase().includes(q) || (a.assetClass || "").toLowerCase().includes(q);
         })
         .sort((a, b) => (b.drain14dVol - a.drain14dVol) || (b.totalFuelConsumption - a.totalFuelConsumption));
 
       document.getElementById("noc-count-pill").textContent = sorted.length;
       document.getElementById("noc-rail-list").innerHTML = sorted.map(a => {
-        const dotCol = a.drain14dVol > 0 ? "#D85850" : a.isDrift ? "#E77A2D" : a.totalFuelConsumption > 0 ? "#43A566" : "#9AA4B2";
+        const dotCol = a.drain14dVol > 0 ? "#D85850" : a.isDrift ? "#E77A2D" : a.totalFuelConsumption > 0 ? "#10B981" : "#94A3B8";
         const isAct = a.name === selectedAssetName;
+        const cat = inferNocEquipCategory(a);
+        const svg = typeof getEquipSvg === "function" ? getEquipSvg(cat, "currentColor", 16) : "";
         return `
           <button class="noc-eq-item ${isAct ? 'active' : ''}" onclick="renderNocAsset('${a.name.replace(/'/g, "\\'")}')">
-            <div class="noc-eq-top">
-              <span class="noc-eq-name">${a.name}</span>
+            <span class="noc-eq-ico" title="${a.assetClass || cat}">
+              ${svg}
               <span class="status-dot" style="background:${dotCol}"></span>
-            </div>
-            <div class="noc-eq-sub">
-              <span>${a.site} · ${a.avgHourlyConsumption.toFixed(1)} L/h</span>
-              <span class="mono">${a.currentFuelLevel.toFixed(0)} L</span>
-            </div>
+            </span>
+            <span class="noc-eq-body">
+              <span class="noc-eq-top">
+                <span class="noc-eq-name">${a.name}</span>
+                <span class="noc-eq-fuel">${a.currentFuelLevel.toFixed(0)} L</span>
+              </span>
+              <span class="noc-eq-sub">
+                <span>${a.site} · ${a.avgHourlyConsumption.toFixed(1)} L/h</span>
+                ${a.drain14dVol > 0 ? `<span style="color:#C2413B;font-weight:600">-${a.drain14dVol.toFixed(0)}L</span>` : ''}
+              </span>
+            </span>
           </button>
         `;
       }).join("");
