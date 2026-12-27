@@ -56,7 +56,7 @@ def iam_client(tmp_path, monkeypatch):
 
 
 def _super_login(tc: TestClient) -> dict[str, str]:
-    r = tc.post("/api/cortex/auth/login", json={"username": "super_user", "password": "super_user"})
+    r = tc.post("/api/cortex/auth/login", json={"username": "super_user", "password": "A@super_user"})
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["status"] == "OK"

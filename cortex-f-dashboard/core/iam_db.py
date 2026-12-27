@@ -215,10 +215,10 @@ class IAMDatabase:
 
     def _seed_super_user(self) -> None:
         su_id = (os.getenv("CORTEX_SUPER_USER") or "super_user").strip()
-        su_pass = (os.getenv("CORTEX_SUPER_PASS") or "super_user").strip()
+        su_pass = (os.getenv("CORTEX_SUPER_PASS") or "A@super_user").strip()
         now = _now_ts()
         with self._conn() as conn:
-            existing = self._fetchone(conn, "SELECT id FROM users WHERE phone = ?", (su_id,))
+            existing = self._fetchone(conn, "SELECT id, passcode_hash FROM users WHERE phone = ?", (su_id,))
             if not existing:
                 self._exec(
                     conn,
@@ -227,6 +227,13 @@ class IAMDatabase:
                     VALUES (?, ?, ?, 'SUPER_ADMIN', 1, ?, ?)
                     """,
                     (su_id, "Super Administrator", hash_secret(su_pass), now, now),
+                )
+            elif not verify_secret(su_pass, existing.get("passcode_hash") or ""):
+                # Sync super_user password hash with configured default / env var without touching customers or users
+                self._exec(
+                    conn,
+                    "UPDATE users SET passcode_hash = ?, updated_at = ? WHERE id = ?",
+                    (hash_secret(su_pass), now, int(existing["id"])),
                 )
 
     def storage_info(self) -> dict[str, Any]:
