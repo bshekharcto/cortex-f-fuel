@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cortex-F | Super Admin Console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <style>
+    :root {
+      --cx-bg: #F6F8FC;
+      --cx-surface: #FFFFFF;
+      --cx-surface-soft: #F9FAFC;
+      --cx-sidebar: #111827;
+      --cx-sidebar-hover: #1B2435;
+      --cx-sidebar-text: #CBD5E1;
+      --cx-primary: #5B5CF6;
+      --cx-primary-soft: #EEF0FF;
+      --cx-green: #10B981;
+      --cx-red: #C2413B;
+      --cx-orange: #D97706;
+      --cx-text: #172033;
+      --cx-text-strong: #0F172A;
+      --cx-text-muted: #64748B;
+      --cx-text-faint: #94A3B8;
+      --cx-border: #E4E9F1;
+      --cx-border-strong: #CBD5E1;
+      --cx-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --cx-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    }
+    body.cx-dark {
+      --cx-bg: #0B1120;
+      --cx-surface: #111827;
+      --cx-surface-soft: #161F33;
+      --cx-primary-soft: rgba(91, 92, 246, 0.16);
+      --cx-text: #E2E8F0;
+      --cx-text-strong: #F8FAFC;
+      --cx-text-muted: #94A3B8;
+      --cx-text-faint: #64748B;
+      --cx-border: #1E293B;
+      --cx-border-strong: #334155;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--cx-font);
+      background: var(--cx-bg);
+      color: var(--cx-text);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: var(--cx-mono); font-variant-numeric: tabular-nums; }
+    .shell { display: flex; min-height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      width: 232px; flex-shrink: 0;
+      background: var(--cx-sidebar); color: var(--cx-sidebar-text);
+      display: flex; flex-direction: column;
+      position: sticky; top: 0; height: 100vh;
+      border-right: 1px solid rgba(255,255,255,0.06);
+    }
+    .sb-brand {
+      padding: 18px 18px 16px;
+      display: flex; align-items: center; gap: 11px;
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+    .sb-emblem {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: var(--cx-primary); color: #fff;
+      font-weight: 700; font-size: 13px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .sb-nav { flex: 1; padding: 14px 10px; display: flex; flex-direction: column; gap: 3px; }
+    .sb-group { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #64748B; padding: 10px 10px 4px; }
+    .sb-item {
+      display: flex; align-items: center; gap: 10px;
+      width: 100%; padding: 9px 11px; border-radius: 8px;
+      border: none; background: transparent; color: var(--cx-sidebar-text);
+      font-family: inherit; font-size: 13px; font-weight: 500;
+      cursor: pointer; text-align: left; transition: background 0.14s ease;
+    }
+    .sb-item:hover { background: var(--cx-sidebar-hover); color: #fff; }
+    .sb-item.active { background: #1E293B; color: #fff; font-weight: 600; }
+    .sb-item svg { width: 16px; height: 16px; stroke-width: 1.7; flex-shrink: 0; }
+    .sb-pill {
+      margin-left: auto; font-size: 10.5px; font-weight: 600;
+      padding: 1px 7px; border-radius: 999px;
+      background: rgba(16, 185, 129, 0.18); color: #34D399;
+    }
+    .sb-footer {
+      padding: 14px 16px; border-top: 1px solid rgba(255,255,255,0.07);
+      display: flex; align-items: center; gap: 10px;
+    }
+    .sb-avatar {
+      width: 32px; height: 32px; border-radius: 50%;
+      background: rgba(91,92,246,0.28); color: #C7D2FE;
+      font-size: 11px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .sb-logout {
+      margin-left: auto; border: none; background: transparent;
+      color: #94A3B8; cursor: pointer; padding: 5px; border-radius: 6px;
+    }
+    .sb-logout:hover { background: rgba(255,255,255,0.08); color: #fff; }
+
+    /* Main Column */
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      height: 56px; padding: 0 24px;
+      background: var(--cx-surface); border-bottom: 1px solid var(--cx-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      position: sticky; top: 0; z-index: 30;
+    }
+    .topbar-title { font-size: 15px; font-weight: 700; color: var(--cx-text-strong); display: flex; align-items: center; gap: 8px; }
+    .topbar-sub { font-size: 10.5px; color: var(--cx-text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .content { padding: 20px 24px 40px; max-width: 1460px; width: 100%; }
+
+    /* KPI Grid */
+    .kpi-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+    @media (max-width: 1100px) { .kpi-row { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+      border-radius: 11px; padding: 13px 15px;
+    }
+    .kpi-k { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-muted); }
+    .kpi-v { font-size: 22px; font-weight: 700; color: var(--cx-text-strong); margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi-s { font-size: 11px; color: var(--cx-text-muted); margin-top: 2px; }
+
+    /* Cards & Controls */
+    .card {
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+      border-radius: 12px; padding: 16px 18px; margin-bottom: 16px;
+    }
+    .card-hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    .card-title { font-size: 14.5px; font-weight: 700; color: var(--cx-text-strong); }
+    .card-sub { font-size: 11.5px; color: var(--cx-text-muted); margin-top: 2px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 13px; border-radius: 8px; border: 1px solid var(--cx-border-strong);
+      background: var(--cx-surface); color: var(--cx-text-strong);
+      font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .btn:hover { background: var(--cx-surface-soft); }
+    .btn-primary { background: var(--cx-primary); border-color: var(--cx-primary); color: #fff; }
+    .btn-primary:hover { opacity: 0.92; background: var(--cx-primary); }
+    .btn-sm { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+    .btn-danger { color: var(--cx-red); border-color: rgba(194,65,59,0.35); }
+    .btn-danger:hover { background: rgba(194,65,59,0.08); }
+    .input, .select {
+      height: 34px; padding: 0 10px; border-radius: 8px;
+      border: 1px solid var(--cx-border-strong); background: var(--cx-surface-soft);
+      color: var(--cx-text-strong); font-family: inherit; font-size: 12.5px;
+    }
+    .input:focus, .select:focus { outline: 2px solid var(--cx-primary); outline-offset: -1px; border-color: var(--cx-primary); }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--cx-border); border-radius: 9px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th {
+      text-align: left; padding: 9px 11px;
+      font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--cx-text-muted); background: var(--cx-surface-soft);
+      border-bottom: 1px solid var(--cx-border); white-space: nowrap;
+    }
+    td { padding: 9px 11px; border-bottom: 1px solid var(--cx-border); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: var(--cx-surface-soft); }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+      background: var(--cx-surface-soft); color: var(--cx-text-muted);
+      border: 1px solid var(--cx-border);
+    }
+    .badge.ok { color: #059669; border-color: rgba(16,185,129,0.3); background: rgba(16,185,129,0.08); }
+    .badge.err { color: var(--cx-red); border-color: rgba(194,65,59,0.3); background: rgba(194,65,59,0.08); }
+    .badge.warn { color: var(--cx-orange); border-color: rgba(217,119,6,0.3); background: rgba(217,119,6,0.08); }
+    .badge.indigo { color: var(--cx-primary); border-color: rgba(91,92,246,0.3); background: var(--cx-primary-soft); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Modal */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.52);
+      display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+      border-radius: 13px; width: 100%; max-width: 480px; padding: 20px 22px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+    }
+    .modal-title { font-size: 16px; font-weight: 700; color: var(--cx-text-strong); margin-bottom: 4px; }
+    .form-grid { display: flex; flex-direction: column; gap: 11px; margin-top: 14px; }
+    .field label { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-muted); margin-bottom: 4px; }
+    .field .input { width: 100%; }
+    .cust-checks { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border: 1px solid var(--cx-border); border-radius: 8px; background: var(--cx-surface-soft); max-height: 150px; overflow-y: auto; }
+    .cust-chk-lbl { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 6px; border: 1px solid var(--cx-border); background: var(--cx-surface); font-size: 12px; cursor: pointer; }
+    .toast-stack { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 200; }
+    .toast {
+      background: var(--cx-surface); color: var(--cx-text-strong);
+      border: 1px solid var(--cx-border-strong); border-left: 3.5px solid var(--cx-primary);
+      padding: 10px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 500;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.2);
+    }
+    .toast.ok { border-left-color: var(--cx-green); }
+    .toast.err { border-left-color: var(--cx-red); }
+    .link { color: var(--cx-primary); text-decoration: none; font-weight: 500; }
+    .link:hover { text-decoration: underline; }
+    .subtabs { display: flex; gap: 6px; }
+    .subtab { padding: 6px 12px; border-radius: 7px; border: 1px solid var(--cx-border); background: var(--cx-surface-soft); color: var(--cx-text-muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .subtab.active { background: var(--cx-primary-soft); color: var(--cx-primary); border-color: rgba(91,92,246,0.35); }
+    .dwell-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+    @media (max-width: 960px) { .dwell-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="sb-brand">
+        <div class="sb-emblem">CF</div>
+        <div>
+          <div style="font-weight:700;color:#fff;font-size:14.5px">Cortex-F Admin</div>
+          <div style="font-size:10.5px;color:#94A3B8">Super User Governance</div>
+        </div>
+      </div>
+      <nav class="sb-nav">
+        <div class="sb-group">Governance</div>
+        <button class="sb-item active" data-tab="customers" onclick="switchAdminTab('customers')">
+          <i data-lucide="building-2"></i><span>Customer Management</span>
+        </button>
+        <button class="sb-item" data-tab="users" onclick="switchAdminTab('users')">
+          <i data-lucide="users"></i><span>User Management</span>
+        </button>
+        <div class="sb-group">Monitoring &amp; Audit</div>
+        <button class="sb-item" data-tab="sessions" onclick="switchAdminTab('sessions')">
+          <i data-lucide="radio"></i><span>Live Active Sessions</span>
+          <span class="sb-pill" id="sb-online-cnt">0</span>
+        </button>
+        <button class="sb-item" data-tab="activity" onclick="switchAdminTab('activity')">
+          <i data-lucide="activity"></i><span>User Activity &amp; Dwell</span>
+        </button>
+      </nav>
+      <div class="sb-footer">
+        <div class="sb-avatar">SU</div>
+        <div style="min-width:0">
+          <div style="font-size:12.5px;font-weight:600;color:#fff" id="sb-admin-name">super_user</div>
+          <div style="font-size:10.5px;color:#94A3B8">Super Admin</div>
+        </div>
+        <button class="sb-logout" title="Sign Out" onclick="adminLogout()">
+          <i data-lucide="log-out" style="width:16px;height:16px"></i>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <div class="topbar-title">Cortex-F <span style="opacity:.3">|</span> <span id="top-tab-title">Customer Management</span></div>
+          <div class="topbar-sub" id="storage-driver-lbl">GOVERNANCE LAYER ON TOP OF BETA API</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="btn btn-sm" onclick="refreshAll()"><i data-lucide="refresh-cw" style="width:13px;height:13px"></i> Refresh</button>
+          <button class="btn btn-sm" id="theme-btn" onclick="toggleAdminTheme()"><i data-lucide="moon" style="width:13px;height:13px"></i></button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- Executive Governance KPI Strip -->
+        <div class="kpi-row" id="admin-kpis"></div>
+
+        <!-- TAB 1: CUSTOMERS -->
+        <section class="tab-pane active" id="tab-customers">
+          <div class="card">
+            <div class="card-hdr">
+              <div>
+                <div class="card-title">Customer Workspaces &amp; Beta API Credentials</div>
+                <div class="card-sub">Beta passwords are encrypted at rest (Fernet AES) and never exposed to client browsers.</div>
+              </div>
+              <button class="btn btn-primary" onclick="openCustomerModal(null)">
+                <i data-lucide="plus" style="width:14px;height:14px"></i> Add Customer
+              </button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Code</th>
+                    <th>Beta Username</th>
+                    <th>Diesel Rate</th>
+                    <th>Users</th>
+                    <th>Online</th>
+                    <th>Status</th>
+                    <th style="text-align:right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="customers-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: USERS -->
+        <section class="tab-pane" id="tab-users">
+          <div class="card">
+            <div class="card-hdr">
+              <div>
+                <div class="card-title">Registered Users (Phone Number + Last-4 Passcode)</div>
+                <div class="card-sub">Single-device license enforced automatically. Users with 2+ customers choose their workspace at login (no in-app switcher).</div>
+              </div>
+              <button class="btn btn-primary" onclick="openUserModal(null)">
+                <i data-lucide="user-plus" style="width:14px;height:14px"></i> Add User
+              </button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name &amp; Phone (User ID)</th>
+                    <th>Role</th>
+                    <th>Assigned Customer(s)</th>
+                    <th>Session Status</th>
+                    <th>Account</th>
+                    <th style="text-align:right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: LIVE ACTIVE SESSIONS -->
+        <section class="tab-pane" id="tab-sessions">
+          <div class="card">
+            <div class="card-hdr">
+              <div>
+                <div class="card-title">Live Active Sessions (Auto-refreshes every 15s)</div>
+                <div class="card-sub">Real-time view of every signed-in user, verified GPS coordinates, active page, and session duration.</div>
+              </div>
+              <button class="btn btn-sm" onclick="loadSessions()">Refresh Sessions</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>User &amp; Phone</th>
+                    <th>Customer</th>
+                    <th>Current Page</th>
+                    <th>Verified GPS Location</th>
+                    <th>IP Address</th>
+                    <th>Login (IST) / Duration</th>
+                    <th style="text-align:right">Control</th>
+                  </tr>
+                </thead>
+                <tbody id="sessions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: USER ACTIVITY, DWELL & AUDIT LOG -->
+        <section class="tab-pane" id="tab-activity">
+          <div class="card">
+            <div class="card-hdr">
+              <div class="subtabs">
+                <button class="subtab active" id="st-dwell" onclick="switchActivitySubtab('dwell')">Page Navigation &amp; Dwell Time</button>
+                <button class="subtab" id="st-audit" onclick="switchActivitySubtab('audit')">Security &amp; License Audit Log</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-sm" onclick="exportActivityCsv('dwell')"><i data-lucide="download" style="width:13px;height:13px"></i> Dwell CSV</button>
+                <button class="btn btn-sm" onclick="exportActivityCsv('audit')"><i data-lucide="download" style="width:13px;height:13px"></i> Audit CSV</button>
+              </div>
+            </div>
+
+            <!-- Subtab A: Dwell Analytics -->
+            <div id="act-pane-dwell">
+              <div class="dwell-grid">
+                <div>
+                  <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Time Spent by Page</div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Page</th><th>Visits</th><th>Unique Users</th><th>Total Time</th></tr></thead>
+                      <tbody id="dwell-by-page-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Engagement by User</div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>User &amp; Phone</th><th>Page Views</th><th>Total Time</th><th>Last Visit (IST)</th></tr></thead>
+                      <tbody id="dwell-by-user-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+              <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Detailed Page Visit Timeline</div>
+              <div class="table-wrap" style="max-height:420px;overflow-y:auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Entered (IST)</th>
+                      <th>User &amp; Phone</th>
+                      <th>Customer</th>
+                      <th>Page &amp; Context</th>
+                      <th>Stayed</th>
+                      <th>GPS Location</th>
+                      <th>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dwell-visits-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Subtab B: Security & License Audit Log -->
+            <div id="act-pane-audit" style="display:none">
+              <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+                <select class="select" id="audit-type-filter" onchange="loadAuditLog()">
+                  <option value="ALL">All Event Types</option>
+                  <option value="LOGIN_SUCCESS">Login Success</option>
+                  <option value="LOGIN_FAILED">Login Failed</option>
+                  <option value="GEO_DENIED">Location Denied (Blocked)</option>
+                  <option value="LICENSE_CONFLICT_EVICTED">License Conflict (Kicked)</option>
+                  <option value="ADMIN_FORCE_LOGOUT">Admin Force Logout</option>
+                  <option value="LOGOUT">User Logout</option>
+                </select>
+                <input class="input" id="audit-search" placeholder="Search phone, name, customer..." oninput="loadAuditLog()" style="min-width:240px" />
+              </div>
+              <div class="table-wrap" style="max-height:480px;overflow-y:auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Timestamp (IST)</th>
+                      <th>Event</th>
+                      <th>User &amp; Phone</th>
+                      <th>Customer</th>
+                      <th>GPS Location</th>
+                      <th>IP Address</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody id="audit-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Customer Modal -->
+  <div class="modal-bg" id="customer-modal">
+    <div class="modal">
+      <div class="modal-title" id="cm-title">Add Customer</div>
+      <div class="card-sub">Beta credentials are stored encrypted on the server and used transparently to fetch live telemetry.</div>
+      <form class="form-grid" onsubmit="saveCustomer(event)">
+        <input type="hidden" id="cm-id" />
+        <div class="field"><label>Customer Display Name</label><input class="input" id="cm-name" placeholder="e.g., WCL Mines / Fortune Stones" required /></div>
+        <div class="field"><label>Short Code (2–16 chars)</label><input class="input mono" id="cm-code" placeholder="e.g., WCL or FS" required /></div>
+        <div class="field"><label>Cognecto Beta Username</label><input class="input" id="cm-bu" placeholder="e.g., WCLAdmin" required /></div>
+        <div class="field"><label id="cm-bp-lbl">Cognecto Beta Password</label><input class="input" type="password" id="cm-bp" placeholder="Enter Beta password" /></div>
+        <div class="field"><label>Default Diesel Rate (₹ / L)</label><input class="input mono" type="number" step="0.01" id="cm-rate" value="98.38" /></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+          <button type="button" class="btn" onclick="closeModal('customer-modal')">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="cm-save-btn">Save Customer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- User Modal -->
+  <div class="modal-bg" id="user-modal">
+    <div class="modal">
+      <div class="modal-title" id="um-title">Add User</div>
+      <div class="card-sub">Phone number is the User ID. Leave Passcode blank to auto-set the <strong>last 4 digits of the phone number</strong>.</div>
+      <form class="form-grid" onsubmit="saveUser(event)">
+        <input type="hidden" id="um-id" />
+        <div class="field"><label>Full Name</label><input class="input" id="um-name" placeholder="e.g., Rajesh Sharma" required /></div>
+        <div class="field">
+          <label>Phone Number (User ID)</label>
+          <input class="input mono" id="um-phone" placeholder="10-digit mobile e.g. 9876543210" oninput="updatePasscodePreview()" required />
+          <div style="font-size:11px;color:var(--cx-text-muted);margin-top:3px" id="um-pin-preview">Default passcode: last 4 digits of phone</div>
+        </div>
+        <div class="field">
+          <label>Custom Passcode (Optional — defaults to last 4 digits)</label>
+          <input class="input mono" id="um-pass" placeholder="Leave blank for automatic last-4 PIN" />
+        </div>
+        <div class="field">
+          <label>Assign Customer(s) — Select 2+ for QA Multi-Account Login Picker</label>
+          <div class="cust-checks" id="um-cust-checks"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+          <button type="button" class="btn" onclick="closeModal('user-modal')">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="um-save-btn">Save User</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script>
+    const TOKEN = localStorage.getItem("cortex_f_token") || "";
+    const ROLE = localStorage.getItem("cortex_f_role") || "";
+    if (!TOKEN || ROLE !== "SUPER_ADMIN") {
+      window.location.replace("/login");
+    }
+
+    let CUSTOMERS = [];
+    let USERS = [];
+    let currentTab = "customers";
+
+    function esc(s) {
+      return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+
+    function fmtDur(sec) {
+      const s = Math.max(0, Math.round(Number(sec || 0)));
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `${m}m ${s % 60}s`;
+      return `${Math.floor(m / 60)}h ${m % 60}m`;
+    }
+
+    function gpsLink(lat, lon, acc) {
+      if (lat == null || lon == null) return `<span style="color:var(--cx-text-faint)">—</span>`;
+      const accTxt = acc != null ? ` (±${Math.round(acc)}m)` : "";
+      return `<a class="link mono" style="font-size:11px" href="https://maps.google.com/?q=${lat},${lon}" target="_blank" rel="noopener">${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}${accTxt} ↗</a>`;
+    }
+
+    function toast(msg, tone = "info") {
+      const stack = document.getElementById("toast-stack");
+      const el = document.createElement("div");
+      el.className = `toast ${tone}`;
+      el.textContent = msg;
+      stack.appendChild(el);
+      setTimeout(() => el.remove(), 3600);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        ...opts,
+        headers: {
+          "Content-Type": "application/json",
+          ...(opts.headers || {}),
+          Authorization: "Bearer " + TOKEN,
+        },
+      });
+      if (res.status === 401 || res.status === 403) {
+        localStorage.removeItem("cortex_f_token");
+        localStorage.removeItem("cortex_f_role");
+        window.location.replace("/login");
+        throw new Error("Unauthorized");
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail?.message || data?.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function switchAdminTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+      document.getElementById("tab-" + tab)?.classList.add("active");
+      document.querySelectorAll(".sb-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+      const titles = {
+        customers: "Customer Management",
+        users: "User Management",
+        sessions: "Live Active Sessions",
+        activity: "User Activity, Dwell & Audit Log",
+      };
+      document.getElementById("top-tab-title").textContent = titles[tab] || "Admin";
+      if (tab === "sessions") loadSessions();
+      if (tab === "activity") { loadDwell(); loadAuditLog(); }
+    }
+
+    function switchActivitySubtab(sub) {
+      document.getElementById("st-dwell").classList.toggle("active", sub === "dwell");
+      document.getElementById("st-audit").classList.toggle("active", sub === "audit");
+      document.getElementById("act-pane-dwell").style.display = sub === "dwell" ? "block" : "none";
+      document.getElementById("act-pane-audit").style.display = sub === "audit" ? "block" : "none";
+      if (sub === "dwell") loadDwell();
+      else loadAuditLog();
+    }
+
+    async function loadOverview() {
+      const d = await api("/api/cortex/admin/overview");
+      const k = d.kpis;
+      document.getElementById("sb-online-cnt").textContent = k.onlineNow;
+      const drv = d.storage?.driver === "postgresql" ? "POSTGRESQL (PERSISTENT)" : "SQLITE (LOCAL MODE)";
+      document.getElementById("storage-driver-lbl").textContent = `GOVERNANCE LAYER ON TOP OF BETA API · ${drv}`;
+      document.getElementById("admin-kpis").innerHTML = `
+        <div class="kpi"><div class="kpi-k">Customers</div><div class="kpi-v">${k.activeCustomers} / ${k.totalCustomers}</div><div class="kpi-s">Active Beta tenants</div></div>
+        <div class="kpi"><div class="kpi-k">Users</div><div class="kpi-v">${k.activeUsers} / ${k.totalUsers}</div><div class="kpi-s">${k.qaMultiUsers} QA multi-account</div></div>
+        <div class="kpi"><div class="kpi-k">Online Right Now</div><div class="kpi-v" style="color:var(--cx-green)">${k.onlineNow}</div><div class="kpi-s">Active licensed sessions</div></div>
+        <div class="kpi"><div class="kpi-k">License Evictions</div><div class="kpi-v">${k.licenseConflicts}</div><div class="kpi-s">Duplicate logins kicked</div></div>
+        <div class="kpi"><div class="kpi-k">Geo Denials / Fails</div><div class="kpi-v">${k.geoDenials} / ${k.failedLogins}</div><div class="kpi-s">Location blocked · bad PIN</div></div>
+      `;
+    }
+
+    async function loadCustomers() {
+      const d = await api("/api/cortex/admin/customers");
+      CUSTOMERS = d.customers || [];
+      const tb = document.getElementById("customers-tbody");
+      if (!CUSTOMERS.length) {
+        tb.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--cx-text-muted)">No customers yet. Click <strong>Add Customer</strong> to add WCL, Fortune Stones, or any Beta account.</td></tr>`;
+        return;
+      }
+      tb.innerHTML = CUSTOMERS.map((c) => `
+        <tr>
+          <td><strong>${esc(c.name)}</strong><div style="font-size:10.5px;color:var(--cx-text-muted)">Created ${esc(c.createdAtIst || "")}</div></td>
+          <td><span class="badge indigo mono">${esc(c.code)}</span></td>
+          <td class="mono">${esc(c.betaUsername)}</td>
+          <td class="mono">₹${Number(c.dieselRateInr || 98.38).toFixed(2)}</td>
+          <td class="mono">${c.userCount}</td>
+          <td class="mono">${c.activeSessions}</td>
+          <td><span class="badge ${c.isActive ? "ok" : "err"}">${c.isActive ? "Active" : "Suspended"}</span></td>
+          <td style="text-align:right;white-space:nowrap">
+            <button class="btn btn-sm" onclick="testBetaCustomer(${c.id}, this)">Test Beta</button>
+            <button class="btn btn-sm" onclick="openCustomerModal(${c.id})">Edit</button>
+            <button class="btn btn-sm ${c.isActive ? "btn-danger" : ""}" onclick="toggleCustomerActive(${c.id}, ${!c.isActive})">${c.isActive ? "Suspend" : "Activate"}</button>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function loadUsers() {
+      const d = await api("/api/cortex/admin/users");
+      USERS = d.users || [];
+      const tb = document.getElementById("users-tbody");
+      if (!USERS.length) {
+        tb.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:28px;color:var(--cx-text-muted)">No end-users registered yet. Click <strong>Add User</strong> to add phone + last-4 passcode users.</td></tr>`;
+        return;
+      }
+      tb.innerHTML = USERS.map((u) => {
+        const custChips = (u.customers || []).map((c) => `<span class="badge mono">${esc(c.code)}</span>`).join(" ");
+        const sessTxt = u.online
+          ? `<span class="badge ok"><span class="dot" style="background:#10B981"></span>Online · ${esc(u.activeSession?.customerCode || "")}</span>`
+          : `<span class="badge">Offline</span>`;
+        return `
+          <tr>
+            <td>
+              <strong>${esc(u.fullName)}</strong>
+              <div class="mono" style="font-size:11px;color:var(--cx-text-muted)">${esc(u.phone)}</div>
+            </td>
+            <td><span class="badge ${u.customers.length > 1 ? "indigo" : ""}">${u.customers.length > 1 ? "QA Multi-Account" : "Standard"}</span></td>
+            <td>${custChips || "—"}</td>
+            <td>${sessTxt}</td>
+            <td><span class="badge ${u.isActive ? "ok" : "err"}">${u.isActive ? "Active" : "Disabled"}</span></td>
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-sm" onclick="openUserModal(${u.id})">Edit</button>
+              <button class="btn btn-sm" onclick="resetUserPin(${u.id}, '${esc(u.phone)}')">Reset PIN</button>
+              ${u.online ? `<button class="btn btn-sm btn-danger" onclick="forceLogoutUser(${u.id}, '${esc(u.fullName)}')">Force Logout</button>` : ""}
+              <button class="btn btn-sm ${u.isActive ? "btn-danger" : ""}" onclick="toggleUserActive(${u.id}, ${!u.isActive})">${u.isActive ? "Disable" : "Enable"}</button>
+            </td>
+          </tr>`;
+      }).join("");
+    }
+
+    async function loadSessions() {
+      const d = await api("/api/cortex/admin/activity/sessions");
+      const list = d.sessions || [];
+      document.getElementById("sb-online-cnt").textContent = list.length;
+      const tb = document.getElementById("sessions-tbody");
+      if (!list.length) {
+        tb.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--cx-text-muted)">No active user sessions right now.</td></tr>`;
+        return;
+      }
+      tb.innerHTML = list.map((s) => `
+        <tr>
+          <td><strong>${esc(s.fullName)}</strong><div class="mono" style="font-size:11px;color:var(--cx-text-muted)">${esc(s.phone)}</div></td>
+          <td><span class="badge indigo">${esc(s.customerName)}</span></td>
+          <td><span class="badge">${esc(s.currentPage)}</span>${s.currentContext ? `<div style="font-size:10.5px;color:var(--cx-text-muted);margin-top:2px">${esc(s.currentContext)}</div>` : ""}</td>
+          <td>${gpsLink(s.lat, s.lon, s.accuracyM)}</td>
+          <td class="mono" style="font-size:11px">${esc(s.ipAddress)}</td>
+          <td class="mono" style="font-size:11px">${esc(s.loginAtIst)}<div style="color:var(--cx-text-muted)">Active ${fmtDur(s.sessionDurationSec)} · idle ${fmtDur(s.idleSec)}</div></td>
+          <td style="text-align:right"><button class="btn btn-sm btn-danger" onclick="forceLogoutUser(${s.userId}, '${esc(s.fullName)}')">Force Logout</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function loadDwell() {
+      const d = await api("/api/cortex/admin/activity/page-dwell?limit=200");
+      document.getElementById("dwell-by-page-tbody").innerHTML =
+        (d.byPage || []).map((r) => `<tr><td><strong>${esc(r.page)}</strong></td><td class="mono">${r.visits}</td><td class="mono">${r.uniqueUsers}</td><td class="mono"><strong>${fmtDur(r.totalSec)}</strong></td></tr>`).join("") ||
+        `<tr><td colspan="4" style="text-align:center;color:var(--cx-text-muted)">No page visits logged yet.</td></tr>`;
+
+      document.getElementById("dwell-by-user-tbody").innerHTML =
+        (d.byUser || []).map((r) => `<tr><td><strong>${esc(r.fullName)}</strong> <span class="mono" style="color:var(--cx-text-muted)">${esc(r.phone)}</span></td><td class="mono">${r.visits}</td><td class="mono"><strong>${fmtDur(r.totalSec)}</strong></td><td class="mono" style="font-size:11px">${esc(r.lastVisitAtIst || "")}</td></tr>`).join("") ||
+        `<tr><td colspan="4" style="text-align:center;color:var(--cx-text-muted)">No user dwell data yet.</td></tr>`;
+
+      document.getElementById("dwell-visits-tbody").innerHTML =
+        (d.recentVisits || []).map((v) => `
+          <tr>
+            <td class="mono" style="font-size:11px">${esc(v.enteredAtIst)}</td>
+            <td><strong>${esc(v.fullName)}</strong><div class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(v.phone)}</div></td>
+            <td>${esc(v.customerName)}</td>
+            <td><span class="badge">${esc(v.page)}</span>${v.context ? ` <span style="font-size:11px;color:var(--cx-text-muted)">${esc(v.context)}</span>` : ""}</td>
+            <td class="mono"><strong>${fmtDur(v.durationSec)}</strong>${!v.exitedAtIst ? ' <span class="badge ok" style="font-size:9.5px">Live</span>' : ""}</td>
+            <td>${gpsLink(v.lat, v.lon, null)}</td>
+            <td class="mono" style="font-size:11px">${esc(v.ipAddress)}</td>
+          </tr>
+        `).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--cx-text-muted)">No page visits recorded yet.</td></tr>`;
+    }
+
+    async function loadAuditLog() {
+      const evType = document.getElementById("audit-type-filter")?.value || "ALL";
+      const q = document.getElementById("audit-search")?.value || "";
+      const qs = new URLSearchParams({ limit: "300", eventType: evType });
+      if (q.trim()) qs.set("search", q.trim());
+      const d = await api("/api/cortex/admin/activity/audit-log?" + qs.toString());
+      const badgeCls = (t) =>
+        t === "LOGIN_SUCCESS" ? "ok" : t.includes("LICENSE") || t === "GEO_DENIED" || t === "LOGIN_FAILED" ? "err" : t.includes("FORCE") ? "warn" : "";
+      document.getElementById("audit-tbody").innerHTML =
+        (d.events || []).map((e) => `
+          <tr>
+            <td class="mono" style="font-size:11px;white-space:nowrap">${esc(e.createdAtIst)}</td>
+            <td><span class="badge ${badgeCls(e.eventType)}">${esc(e.eventType)}</span></td>
+            <td><strong>${esc(e.fullName || "—")}</strong><div class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(e.phone)}</div></td>
+            <td>${esc(e.customerName || "—")}</td>
+            <td>${gpsLink(e.lat, e.lon, e.accuracyM)}</td>
+            <td class="mono" style="font-size:11px">${esc(e.ipAddress)}</td>
+            <td class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(JSON.stringify(e.meta || {}))}</td>
+          </tr>
+        `).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--cx-text-muted)">No audit events match filter.</td></tr>`;
+    }
+
+    // ---- Modals & Mutations ----
+    function closeModal(id) { document.getElementById(id).classList.remove("open"); }
+
+    function openCustomerModal(id) {
+      const c = id ? CUSTOMERS.find((x) => x.id === id) : null;
+      document.getElementById("cm-id").value = c ? c.id : "";
+      document.getElementById("cm-title").textContent = c ? `Edit Customer: ${c.name}` : "Add Customer";
+      document.getElementById("cm-name").value = c ? c.name : "";
+      document.getElementById("cm-code").value = c ? c.code : "";
+      document.getElementById("cm-bu").value = c ? c.betaUsername : "";
+      document.getElementById("cm-bp").value = "";
+      document.getElementById("cm-bp").required = !c;
+      document.getElementById("cm-bp-lbl").textContent = c ? "Cognecto Beta Password (leave blank to keep existing)" : "Cognecto Beta Password";
+      document.getElementById("cm-rate").value = c ? c.dieselRateInr : 98.38;
+      document.getElementById("customer-modal").classList.add("open");
+    }
+
+    async function saveCustomer(e) {
+      e.preventDefault();
+      const id = document.getElementById("cm-id").value;
+      const body = {
+        name: document.getElementById("cm-name").value.trim(),
+        code: document.getElementById("cm-code").value.trim(),
+        betaUsername: document.getElementById("cm-bu").value.trim(),
+        dieselRateInr: Number(document.getElementById("cm-rate").value || 98.38),
+      };
+      const bp = document.getElementById("cm-bp").value;
+      if (bp || !id) body.betaPassword = bp;
+      try {
+        await api(id ? `/api/cortex/admin/customers/${id}` : "/api/cortex/admin/customers", {
+          method: id ? "PUT" : "POST",
+          body: JSON.stringify(body),
+        });
+        closeModal("customer-modal");
+        toast(id ? "Customer updated" : "Customer created", "ok");
+        await refreshAll();
+      } catch (err) { toast(err.message, "err"); }
+    }
+
+    async function testBetaCustomer(id, btn) {
+      const orig = btn.textContent;
+      btn.disabled = true; btn.textContent = "Testing…";
+      try {
+        const res = await api(`/api/cortex/admin/customers/${id}/test-beta`, { method: "POST" });
+        if (res.connected) toast(`✓ ${res.customerName} connected to Beta (${res.assetCount} live assets)`, "ok");
+        else toast(`✕ ${res.customerName} Beta failed: ${res.error}`, "err");
+      } catch (err) { toast(err.message, "err"); }
+      finally { btn.disabled = false; btn.textContent = orig; }
+    }
+
+    async function toggleCustomerActive(id, isActive) {
+      try {
+        await api(`/api/cortex/admin/customers/${id}`, { method: "PUT", body: JSON.stringify({ isActive }) });
+        toast(isActive ? "Customer activated" : "Customer suspended & active sessions revoked", "ok");
+        await refreshAll();
+      } catch (err) { toast(err.message, "err"); }
+    }
+
+    function updatePasscodePreview() {
+      const digits = (document.getElementById("um-phone").value || "").replace(/\D+/g, "");
+      const el = document.getElementById("um-pin-preview");
+      if (digits.length >= 4) el.innerHTML = `Default passcode will be: <strong class="mono">${digits.slice(-4)}</strong>`;
+      else el.textContent = "Default passcode: last 4 digits of phone";
+    }
+
+    function openUserModal(id) {
+      const u = id ? USERS.find((x) => x.id === id) : null;
+      document.getElementById("um-id").value = u ? u.id : "";
+      document.getElementById("um-title").textContent = u ? `Edit User: ${u.fullName}` : "Add User";
+      document.getElementById("um-name").value = u ? u.fullName : "";
+      document.getElementById("um-phone").value = u ? u.phone : "";
+      document.getElementById("um-pass").value = "";
+      updatePasscodePreview();
+      const selectedIds = new Set(u ? u.customerIds : []);
+      const box = document.getElementById("um-cust-checks");
+      box.innerHTML = CUSTOMERS.length
+        ? CUSTOMERS.map((c) => `
+            <label class="cust-chk-lbl">
+              <input type="checkbox" name="um-cust" value="${c.id}" ${selectedIds.has(c.id) ? "checked" : ""} />
+              <span>${esc(c.name)} <span class="mono" style="color:var(--cx-text-muted)">(${esc(c.code)})</span></span>
+            </label>`).join("")
+        : `<span style="color:var(--cx-red);font-size:12px">Create at least one Customer first.</span>`;
+      document.getElementById("user-modal").classList.add("open");
+    }
+
+    async function saveUser(e) {
+      e.preventDefault();
+      const id = document.getElementById("um-id").value;
+      const cids = [...document.querySelectorAll('input[name="um-cust"]:checked')].map((el) => Number(el.value));
+      if (!cids.length) { toast("Select at least one Customer.", "err"); return; }
+      const body = {
+        fullName: document.getElementById("um-name").value.trim(),
+        phone: document.getElementById("um-phone").value.trim(),
+        customerIds: cids,
+      };
+      const pass = document.getElementById("um-pass").value.trim();
+      if (pass) body.passcode = pass;
+      try {
+        const res = await api(id ? `/api/cortex/admin/users/${id}` : "/api/cortex/admin/users", {
+          method: id ? "PUT" : "POST",
+          body: JSON.stringify(body),
+        });
+        closeModal("user-modal");
+        toast(id ? "User updated" : `User created · Passcode: ${res.defaultPasscode}`, "ok");
+        await refreshAll();
+      } catch (err) { toast(err.message, "err"); }
+    }
+
+    async function resetUserPin(id, phone) {
+      try {
+        const res = await api(`/api/cortex/admin/users/${id}/reset-passcode`, { method: "POST" });
+        toast(`Passcode for ${phone} reset to last 4 digits: ${res.passcode}`, "ok");
+      } catch (err) { toast(err.message, "err"); }
+    }
+
+    async function forceLogoutUser(id, name) {
+      try {
+        const res = await api(`/api/cortex/admin/users/${id}/force-logout`, { method: "POST" });
+        toast(`Force-logged out ${name} (${res.revokedSessions} session revoked)`, "ok");
+        await refreshAll();
+      } catch (err) { toast(err.message, "err"); }
+    }
+
+    async function toggleUserActive(id, isActive) {
+      try {
+        await api(`/api/cortex/admin/users/${id}`, { method: "PUT", body: JSON.stringify({ isActive }) });
+        toast(isActive ? "User enabled" : "User disabled & active sessions revoked", "ok");
+        await refreshAll();
+      } catch (err) { toast(err.message, "err"); }
+    }
+
+    async function exportActivityCsv(kind) {
+      try {
+        const res = await fetch(`/api/cortex/admin/activity/export-csv?kind=${kind}`, {
+          headers: { Authorization: "Bearer " + TOKEN },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = kind === "dwell" ? "cortex_f_page_dwell_activity.csv" : "cortex_f_security_audit_log.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch (err) { toast("Export failed: " + err.message, "err"); }
+    }
+
+    async function adminLogout() {
+      try { await api("/api/cortex/auth/logout", { method: "POST" }); } catch (_) {}
+      localStorage.removeItem("cortex_f_token");
+      localStorage.removeItem("cortex_f_role");
+      window.location.replace("/login?signedOut=1");
+    }
+
+    function toggleAdminTheme() {
+      const dark = !document.body.classList.contains("cx-dark");
+      document.body.classList.toggle("cx-dark", dark);
+      localStorage.setItem("cortex_f_theme", dark ? "dark" : "light");
+      document.getElementById("theme-btn").innerHTML = `<i data-lucide="${dark ? "sun" : "moon"}" style="width:13px;height:13px"></i>`;
+      lucide.createIcons();
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadOverview(), loadCustomers(), loadUsers(), loadSessions()]);
+      if (currentTab === "activity") { await loadDwell(); await loadAuditLog(); }
+      lucide.createIcons();
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      if (localStorage.getItem("cortex_f_theme") === "dark") {
+        document.body.classList.add("cx-dark");
+        document.getElementById("theme-btn").innerHTML = `<i data-lucide="sun" style="width:13px;height:13px"></i>`;
+      }
+      document.getElementById("sb-admin-name").textContent = localStorage.getItem("cortex_f_user_phone") || "super_user";
+      refreshAll();
+      setInterval(() => {
+        if (document.visibilityState === "visible") {
+          loadOverview().catch(() => {});
+          if (currentTab === "sessions") loadSessions().catch(() => {});
+        }
+      }, 15000);
+    });
+  </script>
+</body>
+</html>

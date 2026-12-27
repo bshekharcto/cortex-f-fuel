@@ -2686,7 +2686,11 @@
   <div class="cx-toast-stack" id="cx-toast-stack" aria-live="polite"></div>
 
   <script>
-    // Auth Guard & Multi-User Session Helpers (Matched to Cortex-W ProtectedRoute)
+    // Auth Guard, Activity Tracker & Single-Session License Guard
+    const CORTEX_ROLE = localStorage.getItem("cortex_f_role") || "";
+    if (CORTEX_ROLE === "SUPER_ADMIN") {
+      window.location.replace("/admin");
+    }
     const CORTEX_TOKEN = (() => {
       try {
         const tok = localStorage.getItem("cortex_f_token");
@@ -2701,15 +2705,22 @@
         return "";
       }
     })();
-    const CORTEX_USER = localStorage.getItem("cortex_f_user") || "User";
-    const IS_WCL_USER = CORTEX_USER.toLowerCase().includes("wcl");
+    const CORTEX_USER_NAME = localStorage.getItem("cortex_f_user_name") || "";
+    const CORTEX_USER_PHONE = localStorage.getItem("cortex_f_user_phone") || "";
+    const CORTEX_USER = localStorage.getItem("cortex_f_customer_name") || localStorage.getItem("cortex_f_user") || "User";
+    const IS_WCL_USER = CORTEX_USER.toLowerCase().includes("wcl") || (localStorage.getItem("cortex_f_customer_code") || "").toLowerCase().includes("wcl");
     const CLIENT_LABEL = CORTEX_USER.replace(/Admin$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").trim() || CORTEX_USER;
     const CLIENT_TAG = CLIENT_LABEL.toUpperCase();
-    const CLIENT_CODE = CLIENT_LABEL.length <= 4
-      ? CLIENT_LABEL.toUpperCase()
-      : CLIENT_LABEL.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("");
+    const CLIENT_CODE = (localStorage.getItem("cortex_f_customer_code") || "").toUpperCase() || (
+      CLIENT_LABEL.length <= 4
+        ? CLIENT_LABEL.toUpperCase()
+        : CLIENT_LABEL.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("")
+    );
     window.CORTEX_CLIENT_LABEL = CLIENT_LABEL;
     window.CORTEX_CLIENT_TAG = CLIENT_TAG;
+
+    let _cortexSigningOut = false;
+    const _cortexTracker = { page: "overview", context: "", lastBeatAt: Date.now() };
 
     window.showCortexToast = function showCortexToast(message, tone = "info", durationMs = 3200) {
       const stack = document.getElementById("cx-toast-stack");
@@ -2725,14 +2736,48 @@
       }, durationMs);
     };
 
-    function signOutCortex() {
+    function _clearCortexSessionStorage() {
       try {
-        localStorage.removeItem("cortex_f_token");
-        localStorage.removeItem("cortex_f_user");
-        localStorage.removeItem("cortex_f_roles");
-        localStorage.removeItem("cortex_f_token_exp");
+        [
+          "cortex_f_token", "cortex_f_token_exp", "cortex_f_role", "cortex_f_user",
+          "cortex_f_user_name", "cortex_f_user_phone", "cortex_f_customer_name",
+          "cortex_f_customer_code", "cortex_f_roles"
+        ].forEach(k => localStorage.removeItem(k));
       } catch (_) {}
-      window.location.replace("/login?signedOut=1");
+    }
+
+    function signOutCortex(errorCode = null) {
+      if (_cortexSigningOut) return;
+      _cortexSigningOut = true;
+      const tok = CORTEX_TOKEN;
+      if (!errorCode && tok) {
+        try {
+          fetch("/api/cortex/auth/logout", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tok}` },
+            keepalive: true,
+          }).catch(() => {});
+        } catch (_) {}
+      }
+      _clearCortexSessionStorage();
+      const target = errorCode
+        ? `/login?error=${encodeURIComponent(String(errorCode).toLowerCase())}`
+        : "/login?signedOut=1";
+      window.location.replace(target);
+    }
+
+    async function _handle401Response(res) {
+      let code = "";
+      try {
+        const cloned = res.clone();
+        const body = await cloned.json();
+        code = String(body?.detail?.code || "");
+      } catch (_) {}
+      if (["LICENSE_CONFLICT", "ADMIN_FORCE_LOGOUT", "ACCOUNT_DISABLED", "CUSTOMER_SUSPENDED"].includes(code)) {
+        signOutCortex(code);
+      } else {
+        signOutCortex(null);
+      }
     }
 
     window.cortexFetch = async function cortexFetch(url, options = {}) {
@@ -2742,11 +2787,64 @@
       }
       const res = await fetch(url, { ...options, headers });
       if (res.status === 401) {
-        signOutCortex();
-        throw new Error("Session expired");
+        await _handle401Response(res);
+        throw new Error("Session ended");
       }
       return res;
     };
+
+    function trackCortexPageEnter(page, context = "") {
+      if (!CORTEX_TOKEN || _cortexSigningOut) return;
+      _cortexTracker.page = page || "overview";
+      _cortexTracker.context = context || "";
+      _cortexTracker.lastBeatAt = Date.now();
+      window.cortexFetch("/api/cortex/activity/page-enter", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page: _cortexTracker.page, context: _cortexTracker.context }),
+      }).catch(() => {});
+    }
+
+    function _sendCortexHeartbeat() {
+      if (!CORTEX_TOKEN || _cortexSigningOut || document.visibilityState !== "visible") return;
+      const now = Date.now();
+      const deltaSec = Math.max(1, Math.min(60, Math.round((now - _cortexTracker.lastBeatAt) / 1000)));
+      _cortexTracker.lastBeatAt = now;
+      window.cortexFetch("/api/cortex/activity/heartbeat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          page: _cortexTracker.page,
+          context: _cortexTracker.context,
+          activeDeltaSec: deltaSec,
+        }),
+      }).catch(() => {});
+    }
+
+    function _sendCortexExitBeacon() {
+      if (!CORTEX_TOKEN || _cortexSigningOut) return;
+      const deltaSec = Math.max(0, Math.min(60, Math.round((Date.now() - _cortexTracker.lastBeatAt) / 1000)));
+      _cortexTracker.lastBeatAt = Date.now();
+      const payload = JSON.stringify({
+        page: _cortexTracker.page,
+        context: _cortexTracker.context,
+        activeDeltaSec: deltaSec,
+        token: CORTEX_TOKEN,
+      });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon("/api/cortex/activity/page-exit", new Blob([payload], { type: "application/json" }));
+      }
+    }
+
+    setInterval(_sendCortexHeartbeat, 15000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        _sendCortexExitBeacon();
+      } else {
+        trackCortexPageEnter(_cortexTracker.page, _cortexTracker.context);
+      }
+    });
+    window.addEventListener("pagehide", _sendCortexExitBeacon);
 
     let RAW = (window.location.protocol === "file:" && IS_WCL_USER && window.WCL_LIVE_DATA)
       ? window.WCL_LIVE_DATA
@@ -3152,6 +3250,7 @@
       if (updateHash && window.location.hash !== `#${view}`) {
         try { window.location.hash = view; } catch (_) {}
       }
+      trackCortexPageEnter(view, view === "command" ? selectedAssetName : "");
 
       const filterBar = document.getElementById("global-filter-bar");
       const wsEl = document.querySelector(".workspace");
@@ -5746,13 +5845,18 @@
       const bNameEl = document.getElementById("sidebar-brand-name");
       const bEmbEl = document.getElementById("sidebar-brand-emblem");
       const uNameEl = document.getElementById("sidebar-user-name");
+      const uRoleEl = document.getElementById("sidebar-user-role");
       const uAvEl = document.getElementById("sidebar-user-avatar");
       const nocDirEl = document.getElementById("noc-dir-title");
       const mapTreeEl = document.getElementById("map-tree-title");
       if (bNameEl) bNameEl.textContent = CLIENT_LABEL;
       if (bEmbEl) bEmbEl.textContent = CLIENT_CODE;
-      if (uNameEl) uNameEl.textContent = CORTEX_USER;
-      if (uAvEl) uAvEl.textContent = CLIENT_CODE;
+      if (uNameEl) uNameEl.textContent = CORTEX_USER_NAME || CORTEX_USER;
+      if (uRoleEl) uRoleEl.textContent = CORTEX_USER_PHONE || (CORTEX_ROLE === "QA_MULTI" ? "QA User" : "User");
+      if (uAvEl) {
+        const ini = (CORTEX_USER_NAME || CLIENT_CODE).split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("");
+        uAvEl.textContent = ini || CLIENT_CODE;
+      }
       if (nocDirEl) nocDirEl.textContent = `${CLIENT_LABEL} Sensor Directory`;
       if (mapTreeEl) mapTreeEl.textContent = `${CLIENT_LABEL} Asset Tree`;
       const envPill = document.querySelector(".env-pill");
@@ -5784,6 +5888,8 @@
       const initHashView = window.location.hash.replace(/^#/, "");
       if (["overview", "command", "map", "drains"].includes(initHashView) && initHashView !== "overview") {
         switchView(initHashView, false);
+      } else {
+        trackCortexPageEnter("overview", "");
       }
       window.addEventListener("hashchange", () => {
         const hv = window.location.hash.replace(/^#/, "") || "overview";

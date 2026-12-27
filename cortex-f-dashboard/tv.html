@@ -571,6 +571,51 @@
       document.getElementById("tv-refresh-pill").textContent = `Sync ${countdown}s`;
     }
 
+    let _tvLastBeat = Date.now();
+    async function _tvHandle401(res) {
+      let code = "";
+      try {
+        const body = await res.clone().json();
+        code = String(body?.detail?.code || "");
+      } catch (_) {}
+      ["cortex_f_token", "cortex_f_token_exp", "cortex_f_role", "cortex_f_user", "cortex_f_user_name", "cortex_f_user_phone", "cortex_f_customer_name", "cortex_f_customer_code"].forEach(k => {
+        try { localStorage.removeItem(k); } catch (_) {}
+      });
+      if (["LICENSE_CONFLICT", "ADMIN_FORCE_LOGOUT", "ACCOUNT_DISABLED", "CUSTOMER_SUSPENDED"].includes(code)) {
+        window.location.replace(`/login?error=${encodeURIComponent(code.toLowerCase())}`);
+      } else {
+        window.location.replace("/login?next=/tv");
+      }
+    }
+
+    async function _tvHeartbeat(isEnter = false) {
+      const tok = localStorage.getItem("cortex_f_token");
+      if (!tok) return;
+      const now = Date.now();
+      const deltaSec = Math.max(1, Math.min(60, Math.round((now - _tvLastBeat) / 1000)));
+      _tvLastBeat = now;
+      try {
+        const res = await fetch(isEnter ? "/api/cortex/activity/page-enter" : "/api/cortex/activity/heartbeat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ page: "tv", context: "TV Shift Monitor", activeDeltaSec: isEnter ? 0 : deltaSec }),
+        });
+        if (res.status === 401) await _tvHandle401(res);
+      } catch (_) {}
+    }
+
+    function _tvExitBeacon() {
+      const tok = localStorage.getItem("cortex_f_token");
+      if (!tok || !navigator.sendBeacon) return;
+      const deltaSec = Math.max(0, Math.min(60, Math.round((Date.now() - _tvLastBeat) / 1000)));
+      _tvLastBeat = Date.now();
+      navigator.sendBeacon("/api/cortex/activity/page-exit", new Blob([JSON.stringify({ page: "tv", activeDeltaSec: deltaSec, token: tok })], { type: "application/json" }));
+    }
+
+    _tvHeartbeat(true);
+    setInterval(() => { if (document.visibilityState === "visible") _tvHeartbeat(false); }, 15000);
+    window.addEventListener("pagehide", _tvExitBeacon);
+
     async function loadTvData(showOverlay = false, forceRefresh = false) {
       const tok = localStorage.getItem("cortex_f_token");
       const exp = Number(localStorage.getItem("cortex_f_token_exp") || "0");
@@ -585,8 +630,7 @@
         const url = forceRefresh ? "/api/cortex/tv-monitor?refresh=1" : "/api/cortex/tv-monitor";
         const res = await fetch(url, { headers: { Authorization: `Bearer ${tok}` } });
         if (res.status === 401) {
-          localStorage.removeItem("cortex_f_token");
-          window.location.replace("/login?next=/tv");
+          await _tvHandle401(res);
           return;
         }
         if (!res.ok) throw new Error("HTTP " + res.status);

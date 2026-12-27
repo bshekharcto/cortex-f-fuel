@@ -22,9 +22,16 @@ def validate_date_window(start_date: date, end_date: date, max_days: int = MAX_Q
     return start_date.isoformat(), end_date.isoformat()
 
 
+class GeoPayload(BaseModel):
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    accuracyM: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
+
+
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=1, max_length=256)
+    geo: Optional[GeoPayload] = None
 
     @field_validator("username")
     @classmethod
@@ -33,6 +40,58 @@ class LoginRequest(BaseModel):
         if not s:
             raise ValueError("username cannot be blank")
         return s
+
+
+class SelectCustomerRequest(BaseModel):
+    preAuthToken: str = Field(..., min_length=10, max_length=2048)
+    customerId: int = Field(..., gt=0)
+    geo: Optional[GeoPayload] = None
+
+
+class CustomerCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    code: str = Field(..., min_length=2, max_length=16)
+    betaUsername: str = Field(..., min_length=2, max_length=120)
+    betaPassword: str = Field(..., min_length=2, max_length=256)
+    dieselRateInr: float = Field(default=98.38, gt=10.0, le=500.0)
+
+
+class CustomerUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    code: Optional[str] = Field(default=None, min_length=2, max_length=16)
+    betaUsername: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    betaPassword: Optional[str] = Field(default=None, max_length=256)
+    dieselRateInr: Optional[float] = Field(default=None, gt=10.0, le=500.0)
+    isActive: Optional[bool] = None
+
+
+class UserCreateRequest(BaseModel):
+    fullName: str = Field(..., min_length=2, max_length=120)
+    phone: str = Field(..., min_length=10, max_length=24)
+    customerIds: list[int] = Field(..., min_length=1)
+    passcode: Optional[str] = Field(default=None, max_length=32)
+    role: Optional[Literal["STANDARD", "QA_MULTI"]] = None
+
+
+class UserUpdateRequest(BaseModel):
+    fullName: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    phone: Optional[str] = Field(default=None, min_length=10, max_length=24)
+    customerIds: Optional[list[int]] = None
+    passcode: Optional[str] = Field(default=None, max_length=32)
+    role: Optional[Literal["STANDARD", "QA_MULTI"]] = None
+    isActive: Optional[bool] = None
+
+
+class PageEventRequest(BaseModel):
+    page: str = Field(..., min_length=1, max_length=48)
+    context: str = Field(default="", max_length=180)
+    activeDeltaSec: float = Field(default=0.0, ge=0.0, le=120.0)
+    token: Optional[str] = None
+
+
+class GeoDeniedRequest(BaseModel):
+    phone: str = Field(default="", max_length=40)
+    reason: str = Field(default="permission_denied", max_length=160)
 
 
 class GeofenceCreate(BaseModel):

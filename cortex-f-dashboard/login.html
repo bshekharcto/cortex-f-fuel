@@ -260,6 +260,84 @@
       text-decoration: underline;
     }
 
+    /* Forced Geolocation Status Bar */
+    .cw-geo-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 14px;
+      padding: 9px 12px;
+      border-radius: var(--cw-radius-control);
+      border: 1px solid var(--cw-border);
+      background: var(--cw-surface-soft);
+      font-size: 12px;
+      color: var(--cw-text-muted);
+    }
+    .cw-geo-card.ok {
+      border-color: rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.06);
+      color: #065F46;
+    }
+    .cw-geo-card.err {
+      border-color: rgba(216, 88, 80, 0.45);
+      background: rgba(216, 88, 80, 0.07);
+      color: #991B1B;
+    }
+    .cw-geo-retry {
+      border: 1px solid currentColor;
+      background: transparent;
+      color: inherit;
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    /* License Conflict / Session Notice Banner */
+    .cw-alert-banner {
+      display: none;
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      border-radius: var(--cw-radius-control);
+      border: 1px solid rgba(216, 88, 80, 0.45);
+      border-left: 4px solid var(--cw-red);
+      background: #FEF2F2;
+      color: #991B1B;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .cw-alert-banner strong { display: block; font-size: 13px; margin-bottom: 2px; }
+
+    /* Step-2 QA Multi-Account Customer Picker (Pre-entry only) */
+    .cw-picker-box { display: none; }
+    .cw-cust-list { display: flex; flex-direction: column; gap: 9px; margin: 16px 0 14px; }
+    .cw-cust-btn {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      width: 100%; text-align: left;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--cw-border);
+      background: var(--cw-surface-soft);
+      color: var(--cw-text);
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.14s ease;
+    }
+    .cw-cust-btn:hover:not(:disabled) {
+      border-color: var(--cw-primary);
+      background: #EEF0FF;
+    }
+    .cw-cust-code {
+      width: 36px; height: 36px; border-radius: 8px;
+      background: var(--cw-primary); color: #FFFFFF;
+      font-weight: 700; font-size: 12px;
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+
     @media (max-width: 768px) {
       .cw-login-layout { flex-direction: column; }
       .cw-login-brand-panel { padding: 24px; flex: none; }
@@ -280,7 +358,7 @@
 
       <h2 class="cw-hero-copy">The Intelligence Layer for Fleet &amp; Fuel Operations.</h2>
       <p class="cw-supporting-copy">
-        Monitor equipment fuel consumption, sensor health, live fleet movement, and shift trip performance from one operational workspace.
+        Monitor equipment fuel consumption, drain forensics, sensor health, live fleet movement, and shift performance from one governed workspace.
       </p>
 
       <ul class="cw-capability-list">
@@ -292,10 +370,10 @@
           </div>
         </li>
         <li>
-          <i data-lucide="activity"></i>
+          <i data-lucide="shield-alert"></i>
           <div>
-            <strong>Sensor &amp; Voltage Observability</strong>
-            <p>Know which probes are reporting, spot calibration drift, fuel drains and ignition issues early.</p>
+            <strong>Drain Forensics &amp; Traceability</strong>
+            <p>Pinpoint pilferage down to raw 30s sensor packets, satellite GPS coordinates and printable dossiers.</p>
           </div>
         </li>
         <li>
@@ -306,86 +384,204 @@
           </div>
         </li>
         <li>
-          <i data-lucide="brain-circuit"></i>
+          <i data-lucide="lock"></i>
           <div>
-            <strong>3-Shift Control Room Intelligence</strong>
-            <p>Surface operational bottlenecks, refill return ETAs and shift burn pace before they disrupt output.</p>
+            <strong>Licensed &amp; Geo-Verified Access</strong>
+            <p>Single-device session governance with mandatory location verification and full activity audit trails.</p>
           </div>
         </li>
       </ul>
     </aside>
 
-    <!-- Right Clean Light Auth Panel (Matched to Cortex-W LoginForm.tsx) -->
+    <!-- Right Clean Light Auth Panel -->
     <main class="cw-login-auth-panel">
-      <form id="login-form" class="cw-login-form" onsubmit="handleLoginSubmit(event)">
-        <h1>Sign in</h1>
-        <p class="cw-login-subtitle">Enter your credentials to access the platform</p>
+      <div class="cw-login-form">
+        <div id="license-alert-banner" class="cw-alert-banner" role="alert"></div>
 
-        <label class="cw-field-label" for="username">USER ID / USERNAME</label>
-        <input
-          id="username"
-          name="username"
-          class="cw-input"
-          type="text"
-          placeholder="Username"
-          autocomplete="username"
-          required
-          autofocus
-        />
+        <!-- Step 1: Credentials + Mandatory GPS -->
+        <form id="login-form" onsubmit="handleLoginSubmit(event)">
+          <h1>Sign in</h1>
+          <p class="cw-login-subtitle">Use your registered phone number &amp; 4-digit passcode</p>
 
-        <label class="cw-field-label" for="password">PASSWORD</label>
-        <div class="cw-input-with-icon">
+          <label class="cw-field-label" for="username">PHONE NUMBER / USER ID</label>
           <input
-            id="password"
-            name="password"
+            id="username"
+            name="username"
             class="cw-input"
-            type="password"
-            placeholder="••••••••••••"
-            autocomplete="current-password"
+            type="text"
+            placeholder="10-digit mobile number or super_user"
+            autocomplete="username"
             required
+            autofocus
           />
-          <button
-            type="button"
-            id="toggle-pw-btn"
-            aria-label="Show password"
-            onclick="togglePasswordVisibility()"
-          >
-            <i data-lucide="eye" style="width:18px;height:18px"></i>
+
+          <label class="cw-field-label" for="password">PASSCODE / PASSWORD</label>
+          <div class="cw-input-with-icon">
+            <input
+              id="password"
+              name="password"
+              class="cw-input"
+              type="password"
+              placeholder="Last 4 digits of mobile"
+              autocomplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              id="toggle-pw-btn"
+              aria-label="Show password"
+              onclick="togglePasswordVisibility()"
+            >
+              <i data-lucide="eye" style="width:18px;height:18px"></i>
+            </button>
+          </div>
+
+          <div id="geo-status-card" class="cw-geo-card">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <i data-lucide="map-pin" style="width:15px;height:15px;flex-shrink:0"></i>
+              <span id="geo-status-text">Acquiring mandatory GPS location…</span>
+            </div>
+            <button type="button" id="geo-retry-btn" class="cw-geo-retry" onclick="requestMandatoryGeo(true)">Retry</button>
+          </div>
+
+          <p id="login-error" class="cw-error-msg" role="alert"></p>
+
+          <button type="submit" id="login-submit-btn" class="cw-button-primary">
+            Sign in →
+          </button>
+
+          <div class="cw-footer-card">
+            <div style="font-weight:600;color:var(--cw-text);margin-bottom:4px">Need an account?</div>
+            <div style="margin-bottom:4px">
+              Contact your Cortex-F Super Administrator or reach out at
+            </div>
+            <a href="mailto:info@cognecto.com">info@cognecto.com</a>
+          </div>
+        </form>
+
+        <!-- Step 2: QA Multi-Account Customer Workspace Picker (shown ONLY before entering the app) -->
+        <div id="customer-picker-box" class="cw-picker-box">
+          <h1>Select Customer</h1>
+          <p class="cw-login-subtitle" id="picker-subtitle">Choose which customer workspace to open for this session</p>
+          <div id="picker-customer-list" class="cw-cust-list"></div>
+          <p id="picker-error" class="cw-error-msg" role="alert"></p>
+          <button type="button" class="cw-geo-retry" style="width:100%;padding:9px;color:var(--cw-text-muted);border-color:var(--cw-border)" onclick="resetToLoginForm()">
+            ← Back to Sign in
           </button>
         </div>
-
-        <p id="login-error" class="cw-error-msg" role="alert"></p>
-
-        <button type="submit" id="login-submit-btn" class="cw-button-primary">
-          Sign in →
-        </button>
-
-        <div class="cw-footer-card">
-          <div style="font-weight:600;color:var(--cw-text);margin-bottom:4px">Need an account?</div>
-          <div style="margin-bottom:4px">
-            To sign up or get platform access, please reach out to our team at
-          </div>
-          <a href="mailto:info@cognecto.com">info@cognecto.com</a>
-        </div>
-      </form>
+      </div>
     </main>
   </div>
 
   <script>
     let showPassword = false;
+    let currentGeo = null;
+    let geoState = "loading"; // loading | ok | denied
+    let pendingPreAuth = null;
 
-    // If user already has an active non-expired token, go straight to the app (unless ?signedOut=1)
+    function decodeJwtExp(tok) {
+      try {
+        const part = tok.split(".")[1];
+        const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+        const obj = JSON.parse(atob(b64));
+        return Number(obj.exp || 0);
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    function showReasonBannerFromUrl() {
+      const params = new URLSearchParams(window.location.search);
+      const err = (params.get("error") || "").toLowerCase();
+      const el = document.getElementById("license-alert-banner");
+      if (!el || !err) return;
+      const msgs = {
+        license_conflict: {
+          title: "Single-User License Error — Signed Out",
+          body: "Your phone number was used to sign in from another device or browser. Only 1 active session is allowed per user license, so this session was ended.",
+        },
+        admin_force_logout: {
+          title: "Session Ended by Administrator",
+          body: "Your active session was ended by the Super Administrator. Please sign in again if needed.",
+        },
+        account_disabled: {
+          title: "Account Disabled",
+          body: "Your user account has been disabled by the administrator. Please contact support.",
+        },
+        customer_suspended: {
+          title: "Customer Workspace Suspended",
+          body: "Access to this customer workspace has been suspended by the administrator.",
+        },
+      };
+      const m = msgs[err];
+      if (!m) return;
+      el.innerHTML = `<strong>${m.title}</strong><span>${m.body}</span>`;
+      el.style.display = "block";
+    }
+
     (function checkExistingSession() {
       try {
         const params = new URLSearchParams(window.location.search);
-        if (params.get("signedOut") === "1") return;
+        if (params.get("signedOut") === "1" || params.get("error")) return;
         const tok = localStorage.getItem("cortex_f_token");
         const exp = Number(localStorage.getItem("cortex_f_token_exp") || "0");
+        const role = localStorage.getItem("cortex_f_role") || "";
         if (tok && (!exp || exp * 1000 > Date.now() + 30000)) {
-          window.location.replace("/");
+          window.location.replace(role === "SUPER_ADMIN" ? "/admin" : "/");
         }
       } catch (_) {}
     })();
+
+    function updateGeoUi(state, text) {
+      geoState = state;
+      const card = document.getElementById("geo-status-card");
+      const txt = document.getElementById("geo-status-text");
+      const btn = document.getElementById("geo-retry-btn");
+      if (!card || !txt) return;
+      card.className = "cw-geo-card" + (state === "ok" ? " ok" : state === "denied" ? " err" : "");
+      txt.textContent = text;
+      if (btn) btn.style.display = state === "ok" ? "none" : "inline-block";
+    }
+
+    function requestMandatoryGeo(logOnFail = false) {
+      return new Promise((resolve) => {
+        if (!navigator.geolocation) {
+          updateGeoUi("denied", "Geolocation unsupported in this browser. Location is mandatory.");
+          resolve(null);
+          return;
+        }
+        updateGeoUi("loading", "Acquiring mandatory GPS location…");
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            currentGeo = {
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lon: Number(pos.coords.longitude.toFixed(6)),
+              accuracyM: Math.round(pos.coords.accuracy || 0),
+            };
+            updateGeoUi(
+              "ok",
+              `Location verified: ${currentGeo.lat.toFixed(4)}, ${currentGeo.lon.toFixed(4)} (±${currentGeo.accuracyM}m)`
+            );
+            resolve(currentGeo);
+          },
+          (err) => {
+            currentGeo = null;
+            const reason = err && err.code === 1 ? "Location permission denied. Allow Location in browser settings to sign in." : "Unable to obtain GPS fix. Enable device location and click Retry.";
+            updateGeoUi("denied", reason);
+            if (logOnFail) {
+              const ph = (document.getElementById("username")?.value || "").trim();
+              fetch("/api/cortex/activity/geo-denied", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ phone: ph, reason: err?.message || "permission_denied" }),
+              }).catch(() => {});
+            }
+            resolve(null);
+          },
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+        );
+      });
+    }
 
     function togglePasswordVisibility() {
       showPassword = !showPassword;
@@ -399,6 +595,89 @@
       }
     }
 
+    function persistSessionAndRedirect(data) {
+      const exp = decodeJwtExp(data.token);
+      const role = data.user?.role || "STANDARD";
+      const custName = data.customer?.name || data.user?.fullName || "Cortex-F";
+      const custCode = data.customer?.code || "CF";
+      localStorage.setItem("cortex_f_token", data.token);
+      localStorage.setItem("cortex_f_token_exp", String(exp));
+      localStorage.setItem("cortex_f_role", role);
+      localStorage.setItem("cortex_f_user", custName);
+      localStorage.setItem("cortex_f_user_name", data.user?.fullName || "");
+      localStorage.setItem("cortex_f_user_phone", data.user?.phone || "");
+      localStorage.setItem("cortex_f_customer_name", data.customer?.name || "");
+      localStorage.setItem("cortex_f_customer_code", custCode);
+      if (data.customer?.dieselRateInr) {
+        localStorage.setItem("cortex_f_diesel_rate", String(data.customer.dieselRateInr));
+      }
+      if (role === "SUPER_ADMIN") {
+        window.location.replace("/admin");
+        return;
+      }
+      const nextUrl = new URLSearchParams(window.location.search).get("next") || "/";
+      window.location.replace(nextUrl.startsWith("/") && !nextUrl.startsWith("/admin") ? nextUrl : "/");
+    }
+
+    function showCustomerPicker(data) {
+      pendingPreAuth = data.preAuthToken;
+      document.getElementById("login-form").style.display = "none";
+      const box = document.getElementById("customer-picker-box");
+      box.style.display = "block";
+      document.getElementById("picker-subtitle").textContent =
+        `Welcome ${data.user?.fullName || ""} (${data.user?.phone || ""}). Choose one customer workspace to enter:`;
+      const list = document.getElementById("picker-customer-list");
+      list.innerHTML = (data.customers || [])
+        .map(
+          (c) => `
+          <button type="button" class="cw-cust-btn" onclick="handleSelectCustomer(${c.id}, this)">
+            <div style="display:flex;align-items:center;gap:11px;min-width:0">
+              <span class="cw-cust-code">${String(c.code || "CF").slice(0, 4)}</span>
+              <div>
+                <div style="font-weight:600;font-size:14px;color:var(--cw-text)">${c.name}</div>
+                <div style="font-size:11.5px;color:var(--cw-text-muted)">Customer Code: ${c.code}</div>
+              </div>
+            </div>
+            <span style="color:var(--cw-primary);font-weight:600;font-size:13px">Enter →</span>
+          </button>`
+        )
+        .join("");
+    }
+
+    function resetToLoginForm() {
+      pendingPreAuth = null;
+      document.getElementById("customer-picker-box").style.display = "none";
+      document.getElementById("login-form").style.display = "block";
+      const btn = document.getElementById("login-submit-btn");
+      if (btn) { btn.disabled = false; btn.textContent = "Sign in →"; }
+    }
+
+    async function handleSelectCustomer(customerId, btnEl) {
+      const errEl = document.getElementById("picker-error");
+      if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+      document.querySelectorAll(".cw-cust-btn").forEach((b) => (b.disabled = true));
+      if (btnEl) btnEl.style.opacity = "0.7";
+      try {
+        const res = await fetch("/api/cortex/auth/select-customer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ preAuthToken: pendingPreAuth, customerId, geo: currentGeo }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = data?.detail?.message || data?.detail || "Unable to open selected customer workspace.";
+          throw new Error(msg);
+        }
+        persistSessionAndRedirect(data);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.style.display = "block";
+        }
+        document.querySelectorAll(".cw-cust-btn").forEach((b) => { b.disabled = false; b.style.opacity = "1"; });
+      }
+    }
+
     async function handleLoginSubmit(e) {
       e.preventDefault();
       const username = (document.getElementById("username")?.value || "").trim();
@@ -407,34 +686,43 @@
       const btn = document.getElementById("login-submit-btn");
 
       if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
-      if (btn) { btn.disabled = true; btn.textContent = "Signing in…"; }
+      const isSuper = username.toLowerCase() === "super_user";
 
+      if (!currentGeo && !isSuper) {
+        if (btn) { btn.disabled = true; btn.textContent = "Verifying GPS location…"; }
+        const got = await requestMandatoryGeo(true);
+        if (!got) {
+          if (errEl) {
+            errEl.textContent = "Live GPS location is mandatory to sign in. Please allow Location access in your browser and retry.";
+            errEl.style.display = "block";
+          }
+          if (btn) { btn.disabled = false; btn.textContent = "Sign in →"; }
+          return;
+        }
+      }
+
+      if (btn) { btn.disabled = true; btn.textContent = "Signing in…"; }
       try {
         const res = await fetch("/api/cortex/auth/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username, password }),
+          body: JSON.stringify({ username, password, geo: currentGeo }),
         });
-
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error("Invalid credentials");
+          const msg = data?.detail?.message || data?.detail || "Invalid phone number or passcode.";
+          throw new Error(msg);
         }
 
-        const data = await res.json();
-        if (!data || !data.token) {
-          throw new Error("No token returned");
+        if (data.status === "SELECT_CUSTOMER") {
+          showCustomerPicker(data);
+          return;
         }
-
-        localStorage.setItem("cortex_f_token", data.token);
-        localStorage.setItem("cortex_f_user", data.userName || username);
-        localStorage.setItem("cortex_f_roles", JSON.stringify(data.roles || []));
-        localStorage.setItem("cortex_f_token_exp", String(data.exp || 0));
-
-        const nextUrl = new URLSearchParams(window.location.search).get("next") || "/";
-        window.location.replace(nextUrl.startsWith("/") ? nextUrl : "/");
-      } catch (_) {
+        if (!data.token) throw new Error("No session token returned");
+        persistSessionAndRedirect(data);
+      } catch (err) {
         if (errEl) {
-          errEl.textContent = "Invalid username or password. Please verify credentials.";
+          errEl.textContent = err.message || "Invalid credentials.";
           errEl.style.display = "block";
         }
         if (btn) { btn.disabled = false; btn.textContent = "Sign in →"; }
@@ -442,6 +730,8 @@
     }
 
     document.addEventListener("DOMContentLoaded", () => {
+      showReasonBannerFromUrl();
+      requestMandatoryGeo(false);
       lucide.createIcons();
     });
   </script>

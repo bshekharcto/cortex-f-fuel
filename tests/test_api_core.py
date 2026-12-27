@@ -19,7 +19,9 @@ if str(DASH) not in sys.path:
     sys.path.insert(0, str(DASH))
 
 from app.main import app as vercel_app  # noqa: E402
+from core.auth import get_iam_db  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
+from core.crypto import sign_app_jwt  # noqa: E402
 from core.forensics import (  # noqa: E402
     classify_raw_packet_spikes,
     evaluate_drain_forensics,
@@ -35,6 +37,34 @@ def _make_jwt(username: str, exp_offset_sec: int = 3600) -> str:
         json.dumps({"userName": username, "sub": username, "exp": int(time.time()) + exp_offset_sec}).encode()
     ).decode().rstrip("=")
     return f"{hdr}.{payload}.sig"
+
+
+def _make_valid_session_hdr(tmp_path) -> dict[str, str]:
+    """Create a real signed Cortex App Session in an isolated test DB for 422 validation tests."""
+    from app.main import _MOD as cortex_server
+    from core.auth import init_auth_runtime
+    from core.iam_db import IAMDatabase
+
+    db = IAMDatabase(sqlite_path=tmp_path / "val_iam.db", database_url="")
+    init_auth_runtime(db, cortex_server.client)
+    cust = db.create_customer(name="Fortune", code="FS", beta_username="FortuneStonesAdmin", beta_password="secret")
+    user, _ = db.create_user(full_name="Test User", phone="9000099999", customer_ids=[cust["id"]])
+    sid, _ = db.create_session_evicting_prior(
+        user_id=user["id"],
+        phone=user["phone"],
+        full_name=user["fullName"],
+        customer_id=cust["id"],
+        customer_name=cust["name"],
+        beta_jwt=_make_jwt("FortuneStonesAdmin"),
+        beta_jwt_exp=time.time() + 3600,
+        ip_address="127.0.0.1",
+        user_agent="pytest",
+        lat=25.08,
+        lon=80.00,
+        accuracy_m=15.0,
+    )
+    tok = sign_app_jwt({"sid": sid, "userId": user["id"], "phone": user["phone"], "role": "STANDARD", "customerId": cust["id"]})
+    return {"Authorization": f"Bearer {tok}"}
 
 
 def test_vercel_entrypoint_and_health_and_timing_header():
@@ -85,9 +115,9 @@ def test_p0_unauthenticated_and_expired_requests_rejected_401(method, path):
     assert r3.status_code == 401
 
 
-def test_p2_pydantic_and_date_window_validation():
+def test_p2_pydantic_and_date_window_validation(tmp_path):
     tc = TestClient(vercel_app)
-    hdr = {"Authorization": f"Bearer {_make_jwt('FortuneStonesAdmin')}"}
+    hdr = _make_valid_session_hdr(tmp_path)
 
     # startDate > endDate -> 422
     r1 = tc.get("/api/cortex/wcl-fuel?startDate=2026-12-26&endDate=2026-12-20", headers=hdr)

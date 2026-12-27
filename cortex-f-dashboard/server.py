@@ -26,8 +26,10 @@ if str(DASH_DIR) not in sys.path:
     sys.path.insert(0, str(DASH_DIR))
 
 from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
-from core.auth import AuthContext, require_auth  # noqa: E402
+from core.auth import AuthContext, init_auth_runtime, require_auth  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
+from core.iam_db import IAMDatabase  # noqa: E402
+from core.iam_routes import build_iam_router  # noqa: E402
 from core.forensics import (  # noqa: E402
     classify_raw_packet_spikes,
     evaluate_drain_forensics,
@@ -49,6 +51,8 @@ from core.storage import TenantDrainCaseStore, TenantGeofenceStore, TenantTripRe
 logger = logging.getLogger("cortex_f")
 
 client = CognectoClient()
+IAM_DB = IAMDatabase()
+init_auth_runtime(IAM_DB, client)
 
 
 @asynccontextmanager
@@ -163,10 +167,8 @@ def _auth_scope(authorization: str | None) -> str:
     return str(claims.get("userName") or claims.get("sub") or "user").strip()
 
 
-@app.post("/api/cortex/auth/login")
-async def cortex_login(body: LoginRequest):
-    """Authenticate any Cognecto Beta user (WCLAdmin, FortuneStonesAdmin, etc.) against api.cognecto.com."""
-    return await client.login(body.username, body.password, cache=False)
+# Mount Super Admin, Customer, Phone Auth, License & Activity Tracking Router
+app.include_router(build_iam_router(client))
 
 
 async def _get_omnicomm_assets(authorization: str | None = None, force_refresh: bool = False) -> list[dict]:
@@ -3615,7 +3617,7 @@ async def save_drain_case_review(body: DrainCaseReviewRequest, auth: AuthContext
             "volumeL": body.volumeL,
             "status": body.status,
             "notes": body.notes.strip(),
-            "reviewedBy": auth.tenant,
+            "reviewedBy": auth.full_name or auth.phone or auth.tenant,
             "reviewedAtIst": datetime.now(IST_TZ).strftime("%d %b %Y · %H:%M IST"),
         },
     )
@@ -3629,7 +3631,13 @@ async def health():
         "product": "Cortex-F | Fuel & Fleet Intelligence",
         "upstream": client.base_url,
         "cache": _CACHE.stats(),
+        "iamStorage": IAM_DB.storage_info(),
     }
+
+
+@app.get("/admin")
+async def admin_page():
+    return FileResponse(DASH_DIR / "admin.html")
 
 
 @app.get("/favicon.svg")
