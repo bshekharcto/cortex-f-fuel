@@ -45,7 +45,11 @@ class IAMDatabase:
     """
 
     def __init__(self, sqlite_path: Path | None = None, database_url: str | None = None) -> None:
-        env_url = (database_url if database_url is not None else os.getenv("DATABASE_URL", "")).strip()
+        env_url = (
+            database_url
+            if database_url is not None
+            else (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "")
+        ).strip()
         self.is_postgres = env_url.lower().startswith(("postgres://", "postgresql://"))
         self.database_url = env_url if self.is_postgres else ""
         if sqlite_path is not None:
@@ -64,7 +68,13 @@ class IAMDatabase:
             import psycopg  # type: ignore
             from psycopg.rows import dict_row  # type: ignore
 
-            conn = psycopg.connect(self.database_url, row_factory=dict_row)
+            # prepare_threshold=None disables server-side prepared statements for Neon PgBouncer compatibility
+            conn = psycopg.connect(
+                self.database_url,
+                row_factory=dict_row,
+                prepare_threshold=None,
+                connect_timeout=10,
+            )
             try:
                 yield conn
                 conn.commit()
@@ -115,6 +125,7 @@ class IAMDatabase:
 
     def _init_schema(self) -> None:
         pk = "SERIAL PRIMARY KEY" if self.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        flt = "DOUBLE PRECISION" if self.is_postgres else "REAL"
         ddl = [
             f"""
             CREATE TABLE IF NOT EXISTS customers (
@@ -123,10 +134,10 @@ class IAMDatabase:
                 code TEXT NOT NULL UNIQUE,
                 beta_username TEXT NOT NULL,
                 beta_password_enc TEXT NOT NULL,
-                diesel_rate_inr REAL DEFAULT 98.38,
+                diesel_rate_inr {flt} DEFAULT 98.38,
                 is_active INTEGER NOT NULL DEFAULT 1,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
+                created_at {flt} NOT NULL,
+                updated_at {flt} NOT NULL
             )
             """,
             f"""
@@ -137,8 +148,8 @@ class IAMDatabase:
                 passcode_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'STANDARD',
                 is_active INTEGER NOT NULL DEFAULT 1,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
+                created_at {flt} NOT NULL,
+                updated_at {flt} NOT NULL
             )
             """,
             """
@@ -148,7 +159,7 @@ class IAMDatabase:
                 PRIMARY KEY (user_id, customer_id)
             )
             """,
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS sessions (
                 sid TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -156,18 +167,18 @@ class IAMDatabase:
                 status TEXT NOT NULL DEFAULT 'ACTIVE',
                 revoke_reason TEXT,
                 beta_jwt TEXT,
-                beta_jwt_exp REAL,
-                login_at REAL NOT NULL,
-                last_seen_at REAL NOT NULL,
-                ended_at REAL,
+                beta_jwt_exp {flt},
+                login_at {flt} NOT NULL,
+                last_seen_at {flt} NOT NULL,
+                ended_at {flt},
                 ip_address TEXT,
                 user_agent TEXT,
-                lat REAL,
-                lon REAL,
-                accuracy_m REAL,
+                lat {flt},
+                lon {flt},
+                accuracy_m {flt},
                 revoked_by_ip TEXT,
-                revoked_by_lat REAL,
-                revoked_by_lon REAL
+                revoked_by_lat {flt},
+                revoked_by_lon {flt}
             )
             """,
             f"""
@@ -178,9 +189,9 @@ class IAMDatabase:
                 customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
                 page TEXT NOT NULL,
                 context TEXT,
-                entered_at REAL NOT NULL,
-                exited_at REAL,
-                duration_sec REAL NOT NULL DEFAULT 0.0
+                entered_at {flt} NOT NULL,
+                exited_at {flt},
+                duration_sec {flt} NOT NULL DEFAULT 0.0
             )
             """,
             f"""
@@ -195,11 +206,11 @@ class IAMDatabase:
                 sid TEXT,
                 ip_address TEXT,
                 user_agent TEXT,
-                lat REAL,
-                lon REAL,
-                accuracy_m REAL,
+                lat {flt},
+                lon {flt},
+                accuracy_m {flt},
                 meta_json TEXT,
-                created_at REAL NOT NULL
+                created_at {flt} NOT NULL
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status)",
@@ -1116,7 +1127,7 @@ class IAMDatabase:
             by_page = self._fetchall(
                 conn,
                 f"""
-                SELECT pv.page, COUNT(*) AS visits, ROUND(SUM(pv.duration_sec), 1) AS total_sec,
+                SELECT pv.page, COUNT(*) AS visits, SUM(pv.duration_sec) AS total_sec,
                        COUNT(DISTINCT pv.user_id) AS unique_users
                 FROM page_visits pv
                 JOIN users u ON u.id = pv.user_id
@@ -1130,7 +1141,7 @@ class IAMDatabase:
                 conn,
                 f"""
                 SELECT u.id AS user_id, u.phone, u.full_name,
-                       COUNT(*) AS visits, ROUND(SUM(pv.duration_sec), 1) AS total_sec,
+                       COUNT(*) AS visits, SUM(pv.duration_sec) AS total_sec,
                        MAX(pv.entered_at) AS last_visit_at
                 FROM page_visits pv
                 JOIN users u ON u.id = pv.user_id
@@ -1160,7 +1171,7 @@ class IAMDatabase:
                     {
                         "page": r["page"],
                         "visits": int(r["visits"]),
-                        "totalSec": float(r["total_sec"] or 0.0),
+                        "totalSec": round(float(r["total_sec"] or 0.0), 1),
                         "uniqueUsers": int(r["unique_users"]),
                     }
                     for r in by_page
@@ -1171,7 +1182,7 @@ class IAMDatabase:
                         "phone": r["phone"],
                         "fullName": r["full_name"],
                         "visits": int(r["visits"]),
-                        "totalSec": float(r["total_sec"] or 0.0),
+                        "totalSec": round(float(r["total_sec"] or 0.0), 1),
                         "lastVisitAtIst": _fmt_ist(r.get("last_visit_at")),
                     }
                     for r in by_user
