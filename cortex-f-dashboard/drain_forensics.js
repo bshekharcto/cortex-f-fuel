@@ -506,14 +506,14 @@ function renderForensicCaseFile(data) {
       <div class="cx-card" style="padding:14px 16px;display:flex;flex-direction:column">
         <div class="card-header" style="margin-bottom:8px">
           <div>
-            <div class="card-title">Exact Satellite Location During Drain</div>
-            <div class="card-sub">${geo.hasGps ? `Snapped at ±${geo.gpsLagSec ?? 0}s · ±15m trail shown` : "No GPS packets recorded near drain window"}</div>
+            <div class="card-title">Exact Satellite Location &amp; Dwell</div>
+            <div class="card-sub">${geo.hasGps ? (geo.dwell ? `Stayed ${geo.dwell.totalMin >= 60 ? (geo.dwell.totalMin / 60).toFixed(1) + 'h' : geo.dwell.totalMin.toFixed(1) + 'm'} at spot (${geo.dwell.startTs.slice(11, 16)}–${geo.dwell.endTs.slice(11, 16)} IST) · ±${geo.dwell.maxDispDuringM}m drift` : `Snapped at ±${geo.gpsLagSec ?? 0}s · ±15m trail shown`) : "No GPS packets recorded near drain window"}</div>
           </div>
           ${geoBadge}
         </div>
         <div id="df-mini-map" style="height:215px;border-radius:9px;overflow:hidden;border:1px solid var(--cx-border);background:#0B1220"></div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:11px;color:var(--cx-text-muted);flex-wrap:wrap">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px" title="${_dfEsc(inc.address)}">${_dfEsc(inc.address || inc.site)}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px" title="${_dfEsc(inc.address)}">${_dfEsc(geo.geofenceName || inc.address || inc.site)}</span>
           ${geo.hasGps ? `<a class="pkt-gps-link" href="https://maps.google.com/?q=${geo.lat},${geo.lon}" target="_blank" rel="noopener">Open Google Maps ↗</a>` : ""}
         </div>
       </div>
@@ -1049,12 +1049,117 @@ function exportDrainPacketsCsv() {
   _dfToast(`Exported ${data.packets.length} forensic evidence packets CSV`, "success");
 }
 
+function _dfFmtDwell(minVal) {
+  const m = Number(minVal || 0);
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    const rem = Math.round(m % 60);
+    return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+  }
+  return `${m.toFixed(1)} min`;
+}
+
+function _buildPrintSatelliteMapHtml(geo, inc) {
+  if (!geo || !geo.hasGps) {
+    return `<div style="height:230px;border:1px solid #CBD5E1;border-radius:8px;background:#F8FAFC;display:flex;align-items:center;justify-content:center;color:#64748B;font-size:11.5px">No GPS coordinates recorded during this drain window</div>`;
+  }
+  const zoom = 17;
+  const W = 440;
+  const H = 235;
+  const scale = 256 * Math.pow(2, zoom);
+  const toWorld = (lat, lon) => {
+    const x = ((lon + 180) / 360) * scale;
+    const s = Math.sin((lat * Math.PI) / 180);
+    const y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * scale;
+    return [x, y];
+  };
+  const [cx, cy] = toWorld(geo.lat, geo.lon);
+  const leftWorld = cx - W / 2;
+  const topWorld = cy - H / 2;
+  const txMin = Math.floor(leftWorld / 256);
+  const txMax = Math.floor((leftWorld + W) / 256);
+  const tyMin = Math.floor(topWorld / 256);
+  const tyMax = Math.floor((topWorld + H) / 256);
+
+  const tiles = [];
+  for (let ty = tyMin; ty <= tyMax; ty++) {
+    for (let tx = txMin; tx <= txMax; tx++) {
+      const px = Math.round(tx * 256 - leftWorld);
+      const py = Math.round(ty * 256 - topWorld);
+      const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${ty}/${tx}`;
+      tiles.push(`<img src="${url}" style="position:absolute;left:${px}px;top:${py}px;width:256px;height:256px;display:block" crossorigin="anonymous" />`);
+    }
+  }
+
+  const toPx = (lat, lon) => {
+    const [wx, wy] = toWorld(lat, lon);
+    return [+(wx - leftWorld).toFixed(1), +(wy - topWorld).toFixed(1)];
+  };
+
+  // Meters per pixel at this latitude & zoom
+  const mPerPx = (156543.03392 * Math.cos((geo.lat * Math.PI) / 180)) / Math.pow(2, zoom);
+  const dwellRpx = Math.max(12, Math.min(72, Math.round(45 / Math.max(0.2, mPerPx))));
+  const scale100Px = Math.max(24, Math.min(120, Math.round(100 / Math.max(0.2, mPerPx))));
+
+  // Geofence SVG overlays
+  const gfSvgs = (geo.nearbyGeofences || [])
+    .map((g) => {
+      const col = g.color || "#5B5CF6";
+      if (g.shape === "circle" && g.center && g.radiusM) {
+        const [gx, gy] = toPx(g.center[0], g.center[1]);
+        const rPx = Math.round(g.radiusM / Math.max(0.2, mPerPx));
+        return `<circle cx="${gx}" cy="${gy}" r="${rPx}" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="1.6" stroke-dasharray="4 3" />`;
+      }
+      if (g.coordinates && g.coordinates.length >= 3) {
+        const pts = g.coordinates.map((c) => toPx(c[0], c[1]).join(",")).join(" ");
+        return `<polygon points="${pts}" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="1.6" />`;
+      }
+      return "";
+    })
+    .join("");
+
+  // ±15m GPS trail polyline
+  const trailPts = (geo.trailCoords || []).map((c) => toPx(c[0], c[1]).join(",")).join(" ");
+  const trailSvg =
+    (geo.trailCoords || []).length >= 2
+      ? `<polyline points="${trailPts}" fill="none" stroke="#60A5FA" stroke-width="2.6" stroke-dasharray="5 3" stroke-linecap="round" />`
+      : "";
+
+  const pinX = W / 2;
+  const pinY = H / 2;
+  const locTitle = geo.geofenceName || inc.address || inc.site || "Mine Area";
+
+  return `
+    <div style="position:relative;width:100%;height:${H}px;overflow:hidden;border-radius:8px;border:1px solid #CBD5E1;background:#0B1220;-webkit-print-color-adjust:exact;print-color-adjust:exact">
+      <div style="position:relative;width:${W}px;height:${H}px;margin:0 auto">
+        ${tiles.join("")}
+        <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="position:absolute;inset:0;pointer-events:none">
+          ${gfSvgs}
+          ${trailSvg}
+          <circle cx="${pinX}" cy="${pinY}" r="${dwellRpx}" fill="rgba(194,65,59,0.16)" stroke="#F87171" stroke-width="1.5" stroke-dasharray="4 3" />
+          <circle cx="${pinX}" cy="${pinY}" r="6" fill="#C2413B" stroke="#FFFFFF" stroke-width="2" />
+          <rect x="${pinX + 10}" y="${pinY - 12}" width="76" height="22" rx="5" fill="#C2413B" stroke="#FFFFFF" stroke-width="1.2" />
+          <text x="${pinX + 48}" y="${pinY + 3}" text-anchor="middle" fill="#FFFFFF" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">-${inc.volumeL.toFixed(1)} L</text>
+        </svg>
+      </div>
+      <div style="position:absolute;left:8px;bottom:8px;background:rgba(15,23,42,0.82);color:#F8FAFC;padding:4px 8px;border-radius:5px;font-size:10px;line-height:1.35">
+        <div style="font-weight:700">${_dfEsc(locTitle)}</div>
+        <div class="mono" style="color:#CBD5E1">${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)} · ±45m dwell ring</div>
+      </div>
+      <div style="position:absolute;right:8px;bottom:8px;background:rgba(15,23,42,0.78);color:#F8FAFC;padding:3px 7px;border-radius:4px;font-size:9.5px;display:flex;align-items:center;gap:5px">
+        <span style="display:inline-block;width:${scale100Px}px;height:2px;background:#FFFFFF"></span>
+        <span>100 m</span>
+      </div>
+    </div>`;
+}
+
 function printDrainForensicReport() {
   const data = DF_STATE.forensicData;
   if (!data) return;
   const inc = data.incident;
   const f = data.forensics;
   const geo = data.geo;
+  const dwell = geo.dwell || null;
   const rep = data.repeatHistory || { count30d: 0, totalVolume30dL: 0 };
   const rev = data.caseReview;
   const stMeta = CASE_STATUS_META[data.caseStatus || "PENDING"] || CASE_STATUS_META.PENDING;
@@ -1070,8 +1175,72 @@ function printDrainForensicReport() {
   );
   const clientTag = window.CORTEX_CLIENT_TAG || "FLEET";
   const genIst = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: false }) + " IST";
+  const satMapHtml = _buildPrintSatelliteMapHtml(geo, inc);
 
-  const w = window.open("", "_blank", "width=980,height=780");
+  const ignLabel =
+    f.ignStateDuring === "OFF"
+      ? "Engine OFF (IGN 0)"
+      : f.ignStateDuring === "ON"
+        ? "Engine ON (IGN 1)"
+        : f.statusDuring === "N"
+          ? "Parked / Inactive (Status N)"
+          : f.statusDuring === "A"
+            ? "Status A · IGN Not Reported"
+            : "Not Reported";
+
+  const moveLabel =
+    f.avgSpeedKph !== null && f.avgSpeedKph <= 1.5
+      ? `Stationary (${f.avgSpeedKph.toFixed(1)} km/h avg${dwell ? `, ${dwell.maxDispDuringM} m drift` : ""})`
+      : f.avgSpeedKph !== null
+        ? `Moving (${f.avgSpeedKph.toFixed(1)} km/h avg, max ${(f.maxSpeedKph ?? f.avgSpeedKph).toFixed(1)} km/h)`
+        : "No GPS speed";
+
+  const dwellBoxHtml = dwell
+    ? `
+      <div class="dwell-card">
+        <div class="dwell-head">
+          <div class="k">Stationary Dwell &amp; Non-Operating Proof</div>
+          <span class="dwell-pill ${dwell.isStationary ? "red" : "amber"}">${dwell.isStationary ? "ZERO TRAVEL DURING DRAIN" : "MOVEMENT DETECTED"}</span>
+        </div>
+        <div class="dwell-grid">
+          <div class="d-stat">
+            <div class="k">Stayed At This Point</div>
+            <div class="dv">${_dfFmtDwell(dwell.totalMin)}</div>
+            <div class="ds mono">${dwell.startTs.slice(11, 16)} → ${dwell.endTs.slice(11, 16)} IST</div>
+          </div>
+          <div class="d-stat">
+            <div class="k">Before / During / After</div>
+            <div class="dv mono" style="font-size:12px">${_dfFmtDwell(dwell.beforeMin)} · ${_dfFmtDwell(dwell.duringMin)} · ${_dfFmtDwell(dwell.afterMin)}</div>
+            <div class="ds">Within ${dwell.radiusM} m radius</div>
+          </div>
+          <div class="d-stat">
+            <div class="k">Vehicle Movement</div>
+            <div class="dv" style="font-size:12px">${_dfEsc(moveLabel)}</div>
+            <div class="ds">GPS snapped ±${geo.gpsLagSec ?? 0}s</div>
+          </div>
+          <div class="d-stat">
+            <div class="k">Equipment Power / Engine</div>
+            <div class="dv" style="font-size:12px">${_dfEsc(ignLabel)}</div>
+            <div class="ds">Fuel drop rate: ${f.drainRateLhr.toFixed(0)} L/hr</div>
+          </div>
+        </div>
+        <div class="dwell-note">${_dfEsc(dwell.narrative)}</div>
+        <div style="margin-top:6px;font-size:10px;color:#475569;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <span><strong>Geofence:</strong> ${_dfEsc(geo.geofenceName || "Outside Mapped Geofence")}</span>
+          <span class="mono">https://maps.google.com/?q=${geo.lat.toFixed(5)},${geo.lon.toFixed(5)}</span>
+        </div>
+      </div>`
+    : `
+      <div class="dwell-card">
+        <div class="k">Movement &amp; Engine State During Drain</div>
+        <div style="margin-top:8px;font-size:11.5px;color:#334155">
+          <div><strong>Movement:</strong> ${_dfEsc(moveLabel)}</div>
+          <div style="margin-top:4px"><strong>Engine / Ignition:</strong> ${_dfEsc(ignLabel)}</div>
+          <div style="margin-top:4px"><strong>Fuel Drop Rate:</strong> ${f.drainRateLhr.toFixed(0)} L/hr over ${_dfFmtDur(f.durationSec)} (normal max engine burn ~45 L/hr)</div>
+        </div>
+      </div>`;
+
+  const w = window.open("", "_blank", "width=1020,height=820");
   if (!w) {
     _dfToast("Popup blocked — please allow popups to print the PDF dossier.", "warning");
     return;
@@ -1082,30 +1251,44 @@ function printDrainForensicReport() {
   <meta charset="UTF-8" />
   <title>${_dfEsc(inc.caseId)} — Cortex-F Drain Forensic Report</title>
   <style>
-    body { font-family: 'Inter', -apple-system, Segoe UI, sans-serif; color: #0F172A; margin: 24px 28px; font-size: 12px; line-height: 1.45; }
-    .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F172A; padding-bottom: 12px; margin-bottom: 14px; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { font-family: 'Inter', -apple-system, Segoe UI, sans-serif; color: #0F172A; margin: 22px 26px; font-size: 11.5px; line-height: 1.45; }
+    .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F172A; padding-bottom: 10px; margin-bottom: 12px; }
     .brand { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
     .sub { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #64748B; font-weight: 600; margin-top: 2px; }
-    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
     .box { border: 1px solid #CBD5E1; border-radius: 7px; padding: 8px 10px; background: #F8FAFC; }
-    .k { font-size: 9.5px; text-transform: uppercase; color: #64748B; font-weight: 700; }
-    .v { font-size: 14px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
-    .verdict { border: 1.5px solid #D85850; background: #FEF2F2; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
-    .verdict.slosh { border-color: #E77A2D; background: #FFF7ED; }
-    .verdict ul { margin: 6px 0 0 18px; padding: 0; }
-    .chart-img { width: 100%; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 14px; }
-    table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 16px; }
+    .k { font-size: 9px; text-transform: uppercase; color: #64748B; font-weight: 700; letter-spacing: 0.04em; }
+    .v { font-size: 13.5px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .verdict { border: 1px solid #CBD5E1; border-left: 4px solid #C2413B; background: #FFF8F8; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
+    .verdict.slosh { border-left-color: #D97706; background: #FFFBF2; }
+    .verdict ul { margin: 5px 0 0 18px; padding: 0; }
+    .geo-row { display: grid; grid-template-columns: 1.05fr 1fr; gap: 12px; margin-bottom: 12px; align-items: stretch; }
+    .dwell-card { border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px 12px; background: #F8FAFC; display: flex; flex-direction: column; justify-content: space-between; }
+    .dwell-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .dwell-pill { font-size: 9px; font-weight: 700; padding: 2px 7px; border-radius: 999px; letter-spacing: 0.03em; }
+    .dwell-pill.red { background: #FEE2E2; color: #B91C1C; }
+    .dwell-pill.amber { background: #FEF3C7; color: #B45309; }
+    .dwell-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
+    .d-stat { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 6px 8px; }
+    .dv { font-size: 13.5px; font-weight: 700; color: #0F172A; margin-top: 2px; }
+    .ds { font-size: 9.5px; color: #64748B; margin-top: 1px; }
+    .dwell-note { background: #FFFFFF; border-left: 3px solid #C2413B; border-radius: 5px; padding: 7px 9px; font-size: 10.8px; color: #1E293B; line-height: 1.45; }
+    .sec-title { font-weight: 700; font-size: 11.5px; color: #0F172A; margin: 0 0 6px 0; }
+    .chart-img { width: 100%; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; margin-bottom: 14px; }
     th, td { border: 1px solid #E2E8F0; padding: 4px 6px; text-align: left; font-variant-numeric: tabular-nums; }
-    th { background: #F1F5F9; font-weight: 700; text-transform: uppercase; font-size: 9.5px; }
-    tr.drn { background: #FEE2E2; font-weight: 700; }
+    th { background: #F1F5F9; font-weight: 700; text-transform: uppercase; font-size: 9px; }
+    tr.drn { background: #FEF2F2; font-weight: 700; }
     .mono { font-family: ui-monospace, Consolas, monospace; }
-    .sign { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin-top: 26px; padding-top: 12px; border-top: 1px solid #CBD5E1; }
-    .sign-line { border-top: 1px solid #475569; margin-top: 34px; padding-top: 4px; font-size: 10.5px; color: #475569; }
-    @media print { body { margin: 12px; } .no-print { display: none; } }
+    .sign { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin-top: 22px; padding-top: 10px; border-top: 1px solid #CBD5E1; }
+    .sign-line { border-top: 1px solid #475569; margin-top: 32px; padding-top: 4px; font-size: 10px; color: #475569; }
+    @media print { body { margin: 10px; } .no-print { display: none; } .geo-row, .verdict, .sign { break-inside: avoid; } }
   </style>
 </head>
 <body>
-  <div class="no-print" style="margin-bottom:12px;text-align:right">
+  <div class="no-print" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center">
+    <span style="font-size:11px;color:#64748B">Tip: Enable <strong>Background graphics</strong> in Print dialog for satellite map &amp; highlight tint.</span>
     <button onclick="window.print()" style="padding:7px 14px;background:#5B5CF6;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer">Print / Save as PDF</button>
   </div>
   <div class="hdr">
@@ -1122,7 +1305,7 @@ function printDrainForensicReport() {
   <div class="grid">
     <div class="box"><div class="k">Equipment &amp; Site</div><div class="v">${_dfEsc(inc.vehicle)}</div><div>${_dfEsc(inc.site)} · ${_dfEsc(inc.assetClass)}</div></div>
     <div class="box"><div class="k">Exact Time &amp; Shift (IST)</div><div class="v mono">${_dfEsc(inc.date)}</div><div class="mono">${_dfEsc(inc.startTime.slice(11))} → ${_dfEsc(inc.endTime.slice(11))} (${inc.shift})</div></div>
-    <div class="box"><div class="k">Fuel Lost &amp; Financial Impact</div><div class="v" style="color:#DC2626">-${inc.volumeL.toFixed(1)} L (${_dfFmtInr(inc.volumeL)})</div><div>Rate: ${f.drainRateLhr.toFixed(0)} L/hr · ${_dfFmtDur(f.durationSec)}</div></div>
+    <div class="box"><div class="k">Fuel Lost &amp; Financial Impact</div><div class="v" style="color:#C2413B">-${inc.volumeL.toFixed(1)} L (${_dfFmtInr(inc.volumeL)})</div><div>Rate: ${f.drainRateLhr.toFixed(0)} L/hr · ${_dfFmtDur(f.durationSec)}</div></div>
     <div class="box"><div class="k">Location &amp; Coordinates</div><div class="v" style="font-size:12.5px">${_dfEsc(geo.geofenceName || inc.address || inc.site || "Outside Mapped Geofence")}</div><div class="mono" style="font-size:10.5px;color:#475569">${geo.hasGps ? `${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)}` : "No GPS"}</div></div>
   </div>
 
@@ -1133,9 +1316,15 @@ function printDrainForensicReport() {
     <ul>${(f.reasons || []).map((r) => `<li>${_dfEsc(r)}</li>`).join("")}</ul>
   </div>
 
-  ${chartImg ? `<img class="chart-img" src="${chartImg}" alt="Zoomed ±30m Fuel Drop Curve" />` : ""}
+  <div class="sec-title">Exact Satellite Location, Dwell Duration &amp; Zero-Movement Proof</div>
+  <div class="geo-row">
+    ${satMapHtml}
+    ${dwellBoxHtml}
+  </div>
 
-  <div style="font-weight:700;margin-bottom:6px">Exact Raw Sensor Packet Log (±5 Min Around Drain · Highlighted Rows = Drain Window)</div>
+  ${chartImg ? `<div class="sec-title">Zoomed ±30 Min Raw Fuel Drop Curve</div><img class="chart-img" src="${chartImg}" alt="Zoomed ±30m Fuel Drop Curve" />` : ""}
+
+  <div class="sec-title">Exact Raw Sensor Packet Log (±5 Min Around Drain · Highlighted Rows = Drain Window)</div>
   <table>
     <thead><tr><th>Phase</th><th>Seq</th><th>Timestamp (IST)</th><th>Epoch ms</th><th>Fuel (L)</th><th>Δ Fuel</th><th>Rate L/h</th><th>Ign</th><th>Status</th><th>Speed</th><th>GPS</th></tr></thead>
     <tbody>
@@ -1159,7 +1348,7 @@ function printDrainForensicReport() {
     </tbody>
   </table>
 
-  <div class="box" style="margin-bottom:12px">
+  <div class="box" style="margin-bottom:10px">
     <div class="k">Supervisor Review &amp; Notes</div>
     <div style="margin-top:4px"><strong>Status:</strong> ${_dfEsc(stMeta.label)} ${rev ? `· Reviewed by ${_dfEsc(rev.reviewedBy)} (${_dfEsc(rev.reviewedAtIst)})` : ""}</div>
     <div style="margin-top:4px"><strong>Notes:</strong> ${_dfEsc(rev?.notes || "—")}</div>

@@ -3407,6 +3407,91 @@ async def get_drain_forensics(
             geofence_name=gf_name,
         )
 
+        # Stationary Dwell Proof at Drain Location (how long the machine stayed parked at this exact spot)
+        dwell_info = None
+        if pin_g and gps_pts:
+            DWELL_RADIUS_M = 45.0
+            p_lat, p_lon = pin_g["lat"], pin_g["lon"]
+            pin_idx = min(len(gps_pts) - 1, max(0, bisect_left(gps_ts, st_ms)))
+            if pin_idx > 0 and abs(gps_ts[pin_idx - 1] - st_ms) < abs(gps_ts[pin_idx] - st_ms):
+                pin_idx -= 1
+
+            lo_i = pin_idx
+            while lo_i > 0:
+                cand = gps_pts[lo_i - 1]
+                if _haversine_m(p_lat, p_lon, cand["lat"], cand["lon"]) <= DWELL_RADIUS_M:
+                    lo_i -= 1
+                else:
+                    break
+
+            hi_i = pin_idx
+            while hi_i < len(gps_pts) - 1:
+                cand = gps_pts[hi_i + 1]
+                if _haversine_m(p_lat, p_lon, cand["lat"], cand["lon"]) <= DWELL_RADIUS_M:
+                    hi_i += 1
+                else:
+                    break
+
+            dwell_start_ms = min(st_ms, gps_pts[lo_i]["ms"])
+            dwell_end_ms = max(en_ms, gps_pts[hi_i]["ms"])
+            before_min = round(max(0.0, (st_ms - dwell_start_ms) / 60_000.0), 1)
+            during_min = round(max(0.0, (en_ms - st_ms) / 60_000.0), 1)
+            after_min = round(max(0.0, (dwell_end_ms - en_ms) / 60_000.0), 1)
+            total_min = round(max(0.0, (dwell_end_ms - dwell_start_ms) / 60_000.0), 1)
+
+            during_gps = [
+                g for g in gps_pts
+                if (st_ms - 60_000) <= g["ms"] <= (en_ms + 60_000)
+            ]
+            max_disp_m = round(
+                max((_haversine_m(p_lat, p_lon, g["lat"], g["lon"]) for g in during_gps), default=0.0),
+                1,
+            )
+            avg_spd = forensics.get("avgSpeedKph")
+            ign_st = forensics.get("ignStateDuring") or "UNKNOWN"
+            veh_st = forensics.get("statusDuring") or "UNKNOWN"
+            is_stationary = (avg_spd is None or avg_spd <= 2.0) and max_disp_m <= 30.0
+            engine_off_like = (ign_st == "OFF") or (ign_st == "UNKNOWN" and veh_st == "N")
+
+            d_start_str = datetime.fromtimestamp(dwell_start_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            d_end_str = datetime.fromtimestamp(dwell_end_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            loc_label = gf_name or address or site_name or "this location"
+
+            if is_stationary and engine_off_like:
+                narrative = (
+                    f"Equipment remained stationary within {max_disp_m:.0f} m at {loc_label} for {total_min:.1f} min "
+                    f"({before_min:.1f} min before drain, {during_min:.1f} min during, {after_min:.1f} min after) "
+                    f"with zero movement ({avg_spd if avg_spd is not None else 0.0:.1f} km/h) and engine OFF / parked "
+                    f"(IGN {ign_st}, Status {veh_st}) while -{abs(volume):.1f} L dropped at {forensics['drainRateLhr']:.0f} L/hr."
+                )
+            elif is_stationary:
+                narrative = (
+                    f"Equipment stayed stationary within {max_disp_m:.0f} m at {loc_label} for {total_min:.1f} min "
+                    f"({before_min:.1f} min before drain, {during_min:.1f} min during, {after_min:.1f} min after) "
+                    f"with no travel ({avg_spd if avg_spd is not None else 0.0:.1f} km/h; IGN {ign_st}, Status {veh_st}) "
+                    f"while -{abs(volume):.1f} L dropped at {forensics['drainRateLhr']:.0f} L/hr (normal idle/burn is <45 L/hr)."
+                )
+            else:
+                narrative = (
+                    f"Equipment was near {loc_label} for {total_min:.1f} min (max displacement {max_disp_m:.0f} m, "
+                    f"avg speed {avg_spd if avg_spd is not None else 0.0:.1f} km/h; IGN {ign_st}, Status {veh_st}) "
+                    f"during the -{abs(volume):.1f} L drop."
+                )
+
+            dwell_info = {
+                "radiusM": DWELL_RADIUS_M,
+                "startTs": d_start_str,
+                "endTs": d_end_str,
+                "beforeMin": before_min,
+                "duringMin": during_min,
+                "afterMin": after_min,
+                "totalMin": total_min,
+                "maxDispDuringM": max_disp_m,
+                "isStationary": is_stationary,
+                "engineOffLike": engine_off_like,
+                "narrative": narrative,
+            }
+
         # Ignition transitions inside window for chart vertical markers
         ign_markers = extract_ign_transitions([[p[0], p[1]] for p in raw_ign if win_lo <= p[0] <= win_hi])
 
@@ -3470,6 +3555,7 @@ async def get_drain_forensics(
                 "geofenceName": gf_name,
                 "trailCoords": trail_coords,
                 "nearbyGeofences": nearby_gfs[:12],
+                "dwell": dwell_info,
             },
             "repeatHistory": {
                 "count30d": len(repeat_history),
