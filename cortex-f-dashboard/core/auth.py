@@ -82,6 +82,26 @@ def _validate_session_sync(tok: str) -> tuple[dict, dict]:
     db = get_iam_db()
     sess = db.get_session(sid)
     if not sess:
+        # On Vercel without Postgres (DATABASE_URL unset), parallel requests hit separate ephemeral /tmp
+        # serverless instances. Allow verified HMAC-signed SUPER_ADMIN JWT so /admin never bounces out
+        # while the operator attaches a persistent DATABASE_URL.
+        if claims.get("role") == "SUPER_ADMIN" and not db.is_postgres and os.getenv("VERCEL"):
+            return claims, {
+                "sid": sid,
+                "user_id": int(claims.get("userId") or 1),
+                "phone": str(claims.get("phone") or "super_user"),
+                "full_name": str(claims.get("fullName") or "Super Administrator"),
+                "role": "SUPER_ADMIN",
+                "status": "ACTIVE",
+                "user_active": 1,
+                "customer_id": None,
+                "customer_name": "Super Admin Console",
+                "customer_code": "ADMIN",
+                "customer_active": 1,
+                "beta_username": "",
+                "beta_jwt": "",
+                "beta_jwt_exp": 0.0,
+            }
         raise _auth_error("SESSION_NOT_FOUND", "Session not found. Please sign in again.")
 
     status = str(sess.get("status") or "")

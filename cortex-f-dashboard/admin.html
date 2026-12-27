@@ -273,6 +273,11 @@
       </header>
 
       <div class="content">
+        <!-- Ephemeral Vercel Storage Warning (auto-hidden when Postgres DATABASE_URL is connected or on local dev) -->
+        <div id="vercel-db-banner" style="display:none;margin-bottom:14px;padding:11px 15px;border-radius:10px;border:1px solid rgba(217,119,6,0.4);border-left:4px solid #D97706;background:rgba(217,119,6,0.08);font-size:12px;color:var(--cx-text-strong)">
+          <strong>Action Required for Vercel Persistence:</strong> No <code>DATABASE_URL</code> (PostgreSQL) is configured yet, so Vercel is using temporary <code>/tmp</code> SQLite per serverless instance. Add a Neon / Supabase PostgreSQL <code>DATABASE_URL</code> in Vercel Project Settings → Environment Variables so Customers, Users, Activity Logs &amp; Single-Session License Evictions persist globally.
+        </div>
+
         <!-- Executive Governance KPI Strip -->
         <div class="kpi-row" id="admin-kpis"></div>
 
@@ -599,6 +604,11 @@
       document.getElementById("sb-online-cnt").textContent = k.onlineNow;
       const drv = d.storage?.driver === "postgresql" ? "POSTGRESQL (PERSISTENT)" : "SQLITE (LOCAL MODE)";
       document.getElementById("storage-driver-lbl").textContent = `GOVERNANCE LAYER ON TOP OF BETA API · ${drv}`;
+      const vb = document.getElementById("vercel-db-banner");
+      if (vb) {
+        const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+        vb.style.display = (!isLocal && d.storage && !d.storage.persistentOnVercel) ? "block" : "none";
+      }
       document.getElementById("admin-kpis").innerHTML = `
         <div class="kpi"><div class="kpi-k">Customers</div><div class="kpi-v">${k.activeCustomers} / ${k.totalCustomers}</div><div class="kpi-s">Active Beta tenants</div></div>
         <div class="kpi"><div class="kpi-k">Users</div><div class="kpi-v">${k.activeUsers} / ${k.totalUsers}</div><div class="kpi-s">${k.qaMultiUsers} QA multi-account</div></div>
