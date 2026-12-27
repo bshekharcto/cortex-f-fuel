@@ -114,16 +114,25 @@ async def reverse_geocode_coords(lat: float, lon: float, db: Any = None) -> tupl
     except Exception:
         pass
 
-    # Fallback: OpenStreetMap Nominatim
+    # Fallback: OpenStreetMap Nominatim (always request English place names)
     if not short_lbl:
         try:
             async with httpx.AsyncClient(
                 timeout=3.5,
-                headers={"User-Agent": "Cortex-F-Fuel-Intelligence/1.0 (ops@cognecto.com)"},
+                headers={
+                    "User-Agent": "Cortex-F-Fuel-Intelligence/1.0 (ops@cognecto.com)",
+                    "Accept-Language": "en",
+                },
             ) as hc:
                 r = await hc.get(
                     "https://nominatim.openstreetmap.org/reverse",
-                    params={"format": "jsonv2", "lat": f"{lat:.5f}", "lon": f"{lon:.5f}", "zoom": 14},
+                    params={
+                        "format": "jsonv2",
+                        "lat": f"{lat:.5f}",
+                        "lon": f"{lon:.5f}",
+                        "zoom": 14,
+                        "accept-language": "en",
+                    },
                 )
                 if r.status_code == 200:
                     j = r.json()
