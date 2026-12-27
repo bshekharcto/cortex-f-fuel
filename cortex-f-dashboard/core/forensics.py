@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from core.class_profiles import resolve_asset_class_profile
+
 
 def make_drain_case_key(asset_id: int | None, vehicle: str, start_time: str, volume_l: float) -> str:
     aid = str(asset_id or 0)
@@ -48,8 +50,18 @@ def evaluate_drain_forensics(
     shift_id: str,
     inside_geofence: bool | None = None,
     geofence_name: str | None = None,
+    class_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute objective Pilferage vs. Tilt/Slosh forensic verdict from ±30m raw LLS + Ignition + GPS packets."""
+    """Compute objective Pilferage vs. Tilt/Slosh forensic verdict from ±30m raw LLS + Ignition + GPS packets using class-specific thresholds."""
+    prof = class_profile or resolve_asset_class_profile()
+    max_burn_lhr = float(prof.get("maxPhysicalBurnLhr") or 45.0)
+    rapid_rate_lhr = float(prof.get("forensicRapidRateLhr") or max(120.0, max_burn_lhr * 3.0))
+    elevated_rate_lhr = max(50.0, round(max_burn_lhr * 1.6, 1))
+    slosh_rec_pct = float(prof.get("sloshRecoveryPct") or 65.0)
+    stat_spd_kph = float(prof.get("stationarySpeedKph") or 1.5)
+    mov_slosh_spd_kph = float(prof.get("movingSloshSpeedKph") or 3.0)
+    cls_lbl = str(prof.get("classLabel") or "Equipment")
+
     dur_sec = max(30.0, (end_ms - start_ms) / 1000.0)
     drain_rate_lhr = round((abs(reported_volume_l) / (dur_sec / 3600.0)), 1)
 
@@ -104,9 +116,9 @@ def evaluate_drain_forensics(
     reasons: list[str] = []
 
     if recovery_pct is not None:
-        if recovery_pct >= 65.0:
+        if recovery_pct >= slosh_rec_pct:
             score -= 42
-            reasons.append(f"Tank recovered +{recovery_l:.1f} L ({recovery_pct:.0f}%) within 30 min — strong signature of machine tilt / slosh.")
+            reasons.append(f"Tank recovered +{recovery_l:.1f} L ({recovery_pct:.0f}% ≥ {slosh_rec_pct:.0f}% {cls_lbl} slosh cutoff) within 30 min — strong signature of tilt / slosh.")
         elif recovery_pct <= 25.0 and (net_sustained_loss_l is None or net_sustained_loss_l >= abs(reported_volume_l) * 0.55):
             score += 24
             reasons.append(f"Fuel stayed down over next 30 min (settled at {post_settled_l:.1f} L, net loss {net_sustained_loss_l:.1f} L — did NOT recover).")
@@ -115,22 +127,22 @@ def evaluate_drain_forensics(
     else:
         reasons.append("Limited post-drain packets available to confirm 30-min tank recovery.")
 
-    if drain_rate_lhr >= 150.0:
+    if drain_rate_lhr >= rapid_rate_lhr:
         score += 14
-        reasons.append(f"Rapid drain velocity of {drain_rate_lhr:.0f} L/hr ({dur_sec/60:.1f} min) exceeds physical engine burn (~45 L/hr max).")
-    elif drain_rate_lhr >= 80.0:
+        reasons.append(f"Rapid drain velocity of {drain_rate_lhr:.0f} L/hr ({dur_sec/60:.1f} min) exceeds {cls_lbl} max physical burn (~{max_burn_lhr:.0f} L/hr).")
+    elif drain_rate_lhr >= elevated_rate_lhr:
         score += 8
-        reasons.append(f"Elevated drop rate of {drain_rate_lhr:.0f} L/hr over {dur_sec/60:.1f} min.")
+        reasons.append(f"Elevated drop rate of {drain_rate_lhr:.0f} L/hr over {dur_sec/60:.1f} min (above {cls_lbl} max burn ~{max_burn_lhr:.0f} L/hr).")
 
     if ign_state == "OFF" or status_during == "N":
         score += 14
         reasons.append("Machine was parked with Engine OFF / Inactive during the fuel drop.")
-    elif ign_state == "ON" and avg_speed_kph is not None and avg_speed_kph >= 3.0:
+    elif ign_state == "ON" and avg_speed_kph is not None and avg_speed_kph >= mov_slosh_spd_kph:
         score -= 14
-        reasons.append(f"Machine was actively moving ({avg_speed_kph:.1f} km/h, Ignition ON) during drop — increases slosh likelihood.")
-    elif avg_speed_kph is not None and avg_speed_kph < 1.5:
+        reasons.append(f"Machine was actively moving ({avg_speed_kph:.1f} km/h ≥ {mov_slosh_spd_kph:.1f} km/h {cls_lbl} motion limit, IGN ON) — increases slosh likelihood.")
+    elif avg_speed_kph is not None and avg_speed_kph <= stat_spd_kph:
         score += 6
-        reasons.append(f"Machine remained stationary ({avg_speed_kph:.1f} km/h) throughout the drain window.")
+        reasons.append(f"Machine remained stationary ({avg_speed_kph:.1f} km/h ≤ {stat_spd_kph:.1f} km/h {cls_lbl} stationary limit) throughout drain window.")
 
     if shift_id == "S3":
         score += 6
@@ -143,10 +155,10 @@ def evaluate_drain_forensics(
         reasons.append(f"Located inside geofence: {geofence_name}.")
 
     # Classify verdict
-    if recovery_pct is not None and recovery_pct >= 65.0 and ign_state != "OFF":
+    if recovery_pct is not None and recovery_pct >= slosh_rec_pct and ign_state != "OFF":
         verdict = "LIKELY_SLOSH_OR_TILT"
         verdict_label = "Likely Tank Tilt / Slosh"
-        confidence = min(94, max(62, int(60 + (recovery_pct - 55) * 0.6)))
+        confidence = min(94, max(62, int(60 + (recovery_pct - (slosh_rec_pct - 10.0)) * 0.6)))
     elif score >= 74:
         verdict = "HIGH_CONFIDENCE_PILFERAGE"
         verdict_label = "High-Confidence Pilferage"
@@ -177,20 +189,29 @@ def evaluate_drain_forensics(
         "statusDuring": status_during,
         "avgSpeedKph": avg_speed_kph,
         "maxSpeedKph": max_speed_kph,
+        "maxClassBurnLhr": max_burn_lhr,
+        "classProfile": prof,
         "reasons": reasons,
     }
 
 
-def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 15 * 60_000) -> tuple[int, int, int]:
+def classify_raw_packet_spikes(
+    packets: list[dict[str, Any]],
+    window_ms: int = 15 * 60_000,
+    spike_threshold_l: float = 10.0,
+    recovery_slosh_pct: float = 60.0,
+) -> tuple[int, int, int]:
     """
-    Upgrade single-step +/-10L raw packet tags using a 15-minute lookahead/lookback recovery check.
-    Prevents excavator slope-tilt dips and rebounds from masquerading as real drains or refuels.
+    Upgrade single-step +/-spike raw packet tags using a 15-minute lookahead/lookback recovery check.
+    Prevents excavator/dozer slope-tilt dips and rebounds from masquerading as real drains or refuels.
     Returns (refuel_spikes, sustained_drop_spikes, slosh_spikes).
     """
     n = len(packets)
     refuel_spikes = 0
     drop_spikes = 0
     slosh_spikes = 0
+    thr = max(5.0, float(spike_threshold_l or 10.0))
+    rec_thr = max(40.0, float(recovery_slosh_pct or 60.0))
 
     for i, p in enumerate(packets):
         fuel = p.get("fuelL")
@@ -199,7 +220,7 @@ def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 1
             continue
         ts_i = int(p["tsMs"])
 
-        if delta <= -10.0:
+        if delta <= -thr:
             pre_vals: list[float] = []
             j = i - 1
             while j >= 0 and (ts_i - int(packets[j]["tsMs"])) <= 5 * 60_000:
@@ -222,7 +243,7 @@ def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 1
                 drop_mag = max(abs(float(delta)), pre_base - float(fuel), 1.0)
                 rec_pct = round(((fut_max - float(fuel)) / drop_mag) * 100.0, 1)
                 p["recoveryPct"] = max(0.0, rec_pct)
-                if rec_pct >= 60.0:
+                if rec_pct >= rec_thr:
                     p["tag"] = "Slosh Dip (Recovered)"
                     slosh_spikes += 1
                 else:
@@ -232,7 +253,7 @@ def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 1
                 p["tag"] = "Drop (Pending)"
                 drop_spikes += 1
 
-        elif delta >= 10.0:
+        elif delta >= thr:
             prior_vals: list[float] = []
             j = i - 1
             while j >= 0 and (ts_i - int(packets[j]["tsMs"])) <= window_ms:
@@ -240,7 +261,7 @@ def classify_raw_packet_spikes(packets: list[dict[str, Any]], window_ms: int = 1
                 if fv is not None:
                     prior_vals.append(float(fv))
                 j -= 1
-            if prior_vals and (float(fuel) - max(prior_vals)) < 8.0:
+            if prior_vals and (float(fuel) - max(prior_vals)) < (thr * 0.8):
                 p["tag"] = "Slosh Rebound"
                 slosh_spikes += 1
             else:
@@ -256,23 +277,29 @@ def detect_raw_chart_drains(
     *,
     start_date: str | None = None,
     end_date: str | None = None,
-    min_loss_l: float = 15.0,
-    min_rate_lhr: float = 400.0,
+    min_loss_l: float | None = None,
+    min_rate_lhr: float | None = None,
+    asset_meta_by_name: dict[str, dict[str, Any]] | None = None,
+    fleet_class_stats: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Real-time raw-LLS step-function drain detector on /omnicomm/chartData.
-    Catches real sustained withdrawals immediately even when Cognecto Beta's batch /fuel-events
-    hasn't synced yet, while rejecting active haul/digging burn and slope slosh:
-      1. Calm/flat pre-drop shelf over prior 10 min (pre_span <= 3.5 L)
-      2. Sharp plunge >= 15 L within <= 120s at >= 400 L/hr
-      3. Calm/flat post-drop shelf over next 3..20 min (post_span <= 4.5 L)
-      4. Sustained net loss >= 15 L with < 25% median recovery & < 30% peak recovery
+    Asset-class-calibrated real-time raw-LLS step-function drain detector on /omnicomm/chartData.
+    Applies each equipment's own asset-class thresholds (Tipper vs Dozer vs Excavator vs Drill vs Crane):
+      1. Calm/flat pre-drop shelf over prior 10 min (pre_span <= class preShelfMaxSpanL)
+      2. Sharp plunge >= class drainMinVolumeL within <= 120s at >= class drainMinRateLhr
+      3. Calm/flat post-drop shelf over next 3..20 min (post_span <= class postShelfMaxSpanL)
+      4. Sustained net loss >= class drainMinVolumeL with < 25% median recovery & < 30% peak recovery
     Deduplicates against any existing Beta drain within +/-20 min on the same vehicle.
     """
     from datetime import timezone
 
     if not isinstance(chart_map, dict):
         return []
+
+    meta_idx: dict[str, dict[str, Any]] = {}
+    for k, v in (asset_meta_by_name or {}).items():
+        if isinstance(v, dict):
+            meta_idx[str(k).strip().upper()] = v
 
     existing_drains: list[tuple[str, int]] = []
     for ev in (existing_events or []):
@@ -301,6 +328,23 @@ def detect_raw_chart_drains(
             [(int(p[0]), float(p[1])) for p in can_pts if isinstance(p, (list, tuple)) and len(p) >= 2],
             key=lambda x: x[0],
         )
+        if not pts:
+            continue
+
+        # Resolve per-asset-class drain thresholds
+        am = meta_idx.get(veh_k, {})
+        raw_cls = str(am.get("assetClass") or am.get("assetClassName") or "").strip()
+        tank_est = max(
+            float(am.get("capacity") or am.get("assetCapacity") or 0.0),
+            float(entry.get("maxValue") or 0.0),
+            max(p[1] for p in pts),
+        )
+        prof = resolve_asset_class_profile(raw_cls, veh, tank_est, fleet_class_stats)
+        eff_min_loss = float(min_loss_l) if min_loss_l is not None else float(prof["drainMinVolumeL"])
+        eff_min_rate = float(min_rate_lhr) if min_rate_lhr is not None else float(prof["drainMinRateLhr"])
+        pre_span_max = float(prof["preShelfMaxSpanL"])
+        post_span_max = float(prof["postShelfMaxSpanL"])
+
         n = len(pts)
         i = 0
         while i < n:
@@ -315,7 +359,7 @@ def detect_raw_chart_drains(
                     min_v = pts[j][1]
                     best_j = j
 
-            if best_j is not None and (v0 - min_v) >= min_loss_l:
+            if best_j is not None and (v0 - min_v) >= eff_min_loss:
                 # 1. Require flat pre-drop shelf over previous 10 min (rejects active hauling/digging!)
                 pre_vals = [pts[k][1] for k in range(max(0, i - 30), i + 1) if 0 <= (t0 - pts[k][0]) <= 600_000]
                 if len(pre_vals) < 3:
@@ -323,7 +367,7 @@ def detect_raw_chart_drains(
                     continue
                 pre_span = max(pre_vals) - min(pre_vals)
                 pre_base = _median(pre_vals)
-                if pre_span > 3.5:
+                if pre_span > pre_span_max:
                     i += 1
                     continue
 
@@ -342,7 +386,7 @@ def detect_raw_chart_drains(
                 obs_drop = pre_base - min_v
                 rate_lhr = obs_drop / (dur_s / 3600.0)
 
-                if obs_drop >= min_loss_l and rate_lhr >= min_rate_lhr:
+                if obs_drop >= eff_min_loss and rate_lhr >= eff_min_rate:
                     # 2. Require flat post-drop shelf over next 3..20 min (zero slosh rebound, zero heavy active burn!)
                     post_all = [pts[k][1] for k in range(best_j + 1, n) if 60_000 <= (pts[k][0] - t_en) <= 1_200_000]
                     post_late = [pts[k][1] for k in range(best_j + 1, n) if 180_000 <= (pts[k][0] - t_en) <= 1_200_000]
@@ -354,7 +398,7 @@ def detect_raw_chart_drains(
                         med_rec_pct = ((settled - min_v) / max(obs_drop, 1.0)) * 100.0
                         peak_rec_pct = ((post_peak - min_v) / max(obs_drop, 1.0)) * 100.0
 
-                        if post_span <= 4.5 and net_loss >= min_loss_l and med_rec_pct < 25.0 and peak_rec_pct < 30.0:
+                        if post_span <= post_span_max and net_loss >= eff_min_loss and med_rec_pct < 25.0 and peak_rec_pct < 30.0:
                             s0 = datetime.fromtimestamp(t_st / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                             s1 = datetime.fromtimestamp(max(t_en, t_st + 30_000) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                             d_iso = s0[:10]
@@ -373,6 +417,8 @@ def detect_raw_chart_drains(
                                     "volume": round(net_loss, 1),
                                     "address": "Live LLS Sensor Detection",
                                     "source": "cortex_live_lls",
+                                    "classProfileKey": prof["classKey"],
+                                    "classLabel": prof["classLabel"],
                                 })
                             while i < n and pts[i][0] <= t_en + 900_000:
                                 i += 1

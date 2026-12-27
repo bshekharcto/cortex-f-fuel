@@ -345,6 +345,11 @@ function renderForensicCaseFile(data) {
   const inc = data.incident;
   const f = data.forensics;
   const geo = data.geo;
+  const cp = data.classProfile || f.classProfile || null;
+  const maxClassBurn = Number(cp?.maxPhysicalBurnLhr ?? f.maxClassBurnLhr ?? 45);
+  const cpLabel = cp?.classLabel || inc.assetClass || "Equipment";
+  const cpStatSpd = Number(cp?.stationarySpeedKph ?? 1.5);
+  const cpDwellR = Number(cp?.dwellRadiusM ?? geo?.dwell?.radiusM ?? 45);
   const rep = data.repeatHistory || { count30d: 0, totalVolume30dL: 0, events: [] };
   const rev = data.caseReview;
   const stMeta = CASE_STATUS_META[data.caseStatus || "PENDING"] || CASE_STATUS_META.PENDING;
@@ -448,6 +453,7 @@ function renderForensicCaseFile(data) {
             ${_dfEsc(f.verdictLabel)}
           </span>
           <span class="badge badge-neutral mono">${f.confidencePct}% confidence</span>
+          ${cp ? `<span class="badge badge-indigo mono" title="${_dfEsc(cp.rationale || '')}">${_dfEsc(cpLabel)} · ≥${Number(cp.drainMinVolumeL).toFixed(0)}L @ ≥${Number(cp.drainMinRateLhr).toFixed(0)}L/h · Dwell ±${cpDwellR.toFixed(0)}m</span>` : ""}
         </div>
         <div style="display:flex;align-items:baseline;gap:8px">
           <span class="mono df-inc-vol" style="font-size:18px;font-weight:700">-${inc.volumeL.toFixed(1)} L</span>
@@ -474,12 +480,12 @@ function renderForensicCaseFile(data) {
       <div class="df-proof-box">
         <div class="k">3. Drain Rate vs Burn</div>
         <div class="v mono">${f.drainRateLhr.toFixed(0)} L/hr</div>
-        <div class="s">Duration ${_dfFmtDur(f.durationSec)} (Max engine ~45 L/hr)</div>
+        <div class="s">Duration ${_dfFmtDur(f.durationSec)} (${_dfEsc(cpLabel)} max ~${maxClassBurn.toFixed(0)} L/hr)</div>
       </div>
       <div class="df-proof-box">
         <div class="k">4. Engine &amp; Motion</div>
         <div class="v mono">IGN ${f.ignStateDuring} · ${f.avgSpeedKph !== null ? f.avgSpeedKph.toFixed(1) + " km/h" : "—"}</div>
-        <div class="s">Status: ${f.statusDuring} · Max ${f.maxSpeedKph !== null ? f.maxSpeedKph.toFixed(1) + " km/h" : "—"}</div>
+        <div class="s">Status: ${f.statusDuring} · Stationary ≤${cpStatSpd.toFixed(1)} km/h · Dwell ±${cpDwellR.toFixed(0)}m</div>
       </div>
       <div class="df-proof-box">
         <div class="k">5. Location &amp; Shift</div>
@@ -1097,8 +1103,9 @@ function _buildPrintSatelliteMapHtml(geo, inc) {
   };
 
   // Meters per pixel at this latitude & zoom
+  const dwellR_m = Number(geo?.dwell?.radiusM || 45);
   const mPerPx = (156543.03392 * Math.cos((geo.lat * Math.PI) / 180)) / Math.pow(2, zoom);
-  const dwellRpx = Math.max(12, Math.min(72, Math.round(45 / Math.max(0.2, mPerPx))));
+  const dwellRpx = Math.max(12, Math.min(72, Math.round(dwellR_m / Math.max(0.2, mPerPx))));
   const scale100Px = Math.max(24, Math.min(120, Math.round(100 / Math.max(0.2, mPerPx))));
 
   // Geofence SVG overlays
@@ -1144,7 +1151,7 @@ function _buildPrintSatelliteMapHtml(geo, inc) {
       </div>
       <div style="position:absolute;left:8px;bottom:8px;background:rgba(15,23,42,0.82);color:#F8FAFC;padding:4px 8px;border-radius:5px;font-size:10px;line-height:1.35">
         <div style="font-weight:700">${_dfEsc(locTitle)}</div>
-        <div class="mono" style="color:#CBD5E1">${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)} · ±45m dwell ring</div>
+        <div class="mono" style="color:#CBD5E1">${geo.lat.toFixed(5)}, ${geo.lon.toFixed(5)} · ±${dwellR_m.toFixed(0)}m class dwell ring</div>
       </div>
       <div style="position:absolute;right:8px;bottom:8px;background:rgba(15,23,42,0.78);color:#F8FAFC;padding:3px 7px;border-radius:4px;font-size:9.5px;display:flex;align-items:center;gap:5px">
         <span style="display:inline-block;width:${scale100Px}px;height:2px;background:#FFFFFF"></span>
@@ -1159,6 +1166,10 @@ function printDrainForensicReport() {
   const inc = data.incident;
   const f = data.forensics;
   const geo = data.geo;
+  const cp = data.classProfile || f.classProfile || null;
+  const maxClassBurn = Number(cp?.maxPhysicalBurnLhr ?? f.maxClassBurnLhr ?? 45);
+  const cpLabel = cp?.classLabel || inc.assetClass || "Equipment";
+  const cpStatSpd = Number(cp?.stationarySpeedKph ?? 1.5);
   const dwell = geo.dwell || null;
   const rep = data.repeatHistory || { count30d: 0, totalVolume30dL: 0 };
   const rev = data.caseReview;
@@ -1189,8 +1200,8 @@ function printDrainForensicReport() {
             : "Not Reported";
 
   const moveLabel =
-    f.avgSpeedKph !== null && f.avgSpeedKph <= 1.5
-      ? `Stationary (${f.avgSpeedKph.toFixed(1)} km/h avg${dwell ? `, ${dwell.maxDispDuringM} m drift` : ""})`
+    f.avgSpeedKph !== null && f.avgSpeedKph <= cpStatSpd
+      ? `Stationary (${f.avgSpeedKph.toFixed(1)} km/h ≤ ${cpStatSpd.toFixed(1)} km/h${dwell ? `, ${dwell.maxDispDuringM} m drift` : ""})`
       : f.avgSpeedKph !== null
         ? `Moving (${f.avgSpeedKph.toFixed(1)} km/h avg, max ${(f.maxSpeedKph ?? f.avgSpeedKph).toFixed(1)} km/h)`
         : "No GPS speed";
@@ -1236,7 +1247,7 @@ function printDrainForensicReport() {
         <div style="margin-top:8px;font-size:11.5px;color:#334155">
           <div><strong>Movement:</strong> ${_dfEsc(moveLabel)}</div>
           <div style="margin-top:4px"><strong>Engine / Ignition:</strong> ${_dfEsc(ignLabel)}</div>
-          <div style="margin-top:4px"><strong>Fuel Drop Rate:</strong> ${f.drainRateLhr.toFixed(0)} L/hr over ${_dfFmtDur(f.durationSec)} (normal max engine burn ~45 L/hr)</div>
+          <div style="margin-top:4px"><strong>Fuel Drop Rate:</strong> ${f.drainRateLhr.toFixed(0)} L/hr over ${_dfFmtDur(f.durationSec)} (${_dfEsc(cpLabel)} max normal burn ~${maxClassBurn.toFixed(0)} L/hr)</div>
         </div>
       </div>`;
 
@@ -1313,6 +1324,7 @@ function printDrainForensicReport() {
     <strong>Automated Forensic Verdict: ${_dfEsc(f.verdictLabel)} (${f.confidencePct}% confidence)</strong>
     · Before: <strong>${f.preBaselineL ?? "—"} L</strong> → Immediate: <strong>${f.postImmediateL ?? "—"} L</strong> → Post-30m Settled: <strong>${f.postSettledL ?? "—"} L</strong>
     · 30-Day Repeat Count on Machine: <strong>${rep.count30d} drains (${rep.totalVolume30dL.toFixed(1)} L)</strong>
+    ${cp ? `<div style="margin-top:4px;font-size:10.2px;color:#475569"><strong>Applied Class Profile (${_dfEsc(cpLabel)}):</strong> Trigger ≥${Number(cp.drainMinVolumeL).toFixed(0)} L @ ≥${Number(cp.drainMinRateLhr).toFixed(0)} L/hr · Max Burn ~${maxClassBurn.toFixed(0)} L/hr · Stationary ≤${cpStatSpd.toFixed(1)} km/h · Dwell ±${Number(cp.dwellRadiusM).toFixed(0)} m · Work Move ≥${Number(cp.activeMoveDistM).toFixed(0)} m</div>` : ""}
     <ul>${(f.reasons || []).map((r) => `<li>${_dfEsc(r)}</li>`).join("")}</ul>
   </div>
 

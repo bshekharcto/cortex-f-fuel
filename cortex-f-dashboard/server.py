@@ -28,6 +28,11 @@ if str(DASH_DIR) not in sys.path:
 from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
 from core.auth import AuthContext, init_auth_runtime, require_auth  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
+from core.class_profiles import (  # noqa: E402
+    build_class_profile_catalog,
+    build_fleet_class_stats,
+    resolve_asset_class_profile,
+)
 from core.iam_db import IAMDatabase  # noqa: E402
 from core.iam_routes import build_iam_router  # noqa: E402
 from core.forensics import (  # noqa: E402
@@ -302,6 +307,27 @@ async def get_wcl_fuel(
                 continue
             fuel_events.append(ev)
 
+        sum_by_name = {(s.get("assetName") or "").strip(): s for s in summary_rows if s.get("assetName")}
+        pre_assets_meta = {}
+        pre_assets_for_stats = []
+        for a in assets:
+            nm = (a.get("name") or "").strip()
+            s = sum_by_name.get(nm, {})
+            entry_m = {
+                "name": nm,
+                "assetClass": (a.get("assetClassName") or "Other").strip(),
+                "capacity": a.get("assetCapacity") or 0,
+                "initialFuelLevel": float(s.get("initialFuelLevel") or 0),
+                "currentFuelLevel": float(s.get("currentFuelLevel") or 0),
+                "totalFuelConsumption": float(s.get("totalFuelConsumption") or 0),
+                "avgHourlyConsumption": float(s.get("avgHourlyConsumption") or 0),
+                "engineOnSec": float(s.get("engineOnTime") or 0),
+            }
+            if nm:
+                pre_assets_meta[nm.upper()] = entry_m
+            pre_assets_for_stats.append(entry_m)
+        fleet_class_stats = build_fleet_class_stats(pre_assets_for_stats, mileage_rows, fuel_events)
+
         # Real-time raw LLS drain supplement when active window includes recent/today's live stream
         today_ist_s = datetime.now(IST_TZ).strftime("%Y-%m-%d")
         yest_ist_s = (datetime.now(IST_TZ) - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -329,6 +355,8 @@ async def get_wcl_fuel(
                         fuel_events,
                         start_date=start_s,
                         end_date=end_s,
+                        asset_meta_by_name=pre_assets_meta,
+                        fleet_class_stats=fleet_class_stats,
                     )
                     if live_drains:
                         fuel_events.extend(live_drains)
@@ -347,7 +375,6 @@ async def get_wcl_fuel(
                     kept.append(r)
             consumption_report[asset_k] = kept
 
-        sum_by_name = {(s.get("assetName") or "").strip(): s for s in summary_rows if s.get("assetName")}
         merged_assets = []
         for a in assets:
             nm = (a.get("name") or "").strip()
@@ -359,12 +386,20 @@ async def get_wcl_fuel(
             r7v = M7V.get(k, {}) if auth.is_wcl else {}
             r7s = M7S.get(k, {}) if auth.is_wcl else {}
             r365 = M365.get(k, {}) if auth.is_wcl else {}
+            cls_name = (a.get("assetClassName") or "Other").strip()
+            tank_est = max(
+                float(a.get("assetCapacity") or 0),
+                float(s.get("initialFuelLevel") or 0),
+                float(s.get("currentFuelLevel") or 0),
+            )
+            drain_prof = resolve_asset_class_profile(cls_name, nm, tank_est, fleet_class_stats)
             merged_assets.append({
                 "id": a.get("id"),
                 "name": nm,
                 "site": (a.get("siteName") or "Unassigned").strip(),
-                "assetClass": (a.get("assetClassName") or "Other").strip(),
+                "assetClass": cls_name,
                 "capacity": a.get("assetCapacity") or 0,
+                "drainProfile": drain_prof,
                 "isFuelSensorInstalled": bool(a.get("isFuelSensorInstalled")),
                 "initialFuelLevel": round(float(s.get("initialFuelLevel") or 0), 1),
                 "currentFuelLevel": round(float(s.get("currentFuelLevel") or 0), 1),
@@ -513,6 +548,7 @@ async def get_wcl_fuel(
             "tenant": scope if scope != "default" else "Cognecto Fleet",
             "source": "Live Cognecto Beta API (api.cognecto.com)",
             "assets": merged_assets,
+            "classProfiles": build_class_profile_catalog(fleet_class_stats),
             "refuelLog": refuel_log,
             "refuelProgress": refuel_progress,
             "dailyBreakdown": [
@@ -923,8 +959,25 @@ async def get_raw_packets(
             matched_gps_cnt = len(packets)
 
         slosh_spikes = 0
+        raw_cls_prof = resolve_asset_class_profile()
+        try:
+            all_om_assets = await _get_omnicomm_assets(authorization)
+            a_match = next((x for x in all_om_assets if x.get("id") == assetId), None)
+            if a_match:
+                max_f = max((p["fuelL"] for p in packets if p.get("fuelL") is not None), default=0.0)
+                raw_cls_prof = resolve_asset_class_profile(
+                    str(a_match.get("assetClassName") or ""),
+                    str(a_match.get("name") or ""),
+                    max(float(a_match.get("assetCapacity") or 0.0), float(max_f or 0.0)),
+                )
+        except Exception:
+            pass
         if stream_type == "fuel_lls" and packets:
-            refuel_spikes, drop_spikes, slosh_spikes = classify_raw_packet_spikes(packets)
+            refuel_spikes, drop_spikes, slosh_spikes = classify_raw_packet_spikes(
+                packets,
+                spike_threshold_l=float(raw_cls_prof.get("packetSpikeThresholdL") or 10.0),
+                recovery_slosh_pct=float(raw_cls_prof.get("sloshRecoveryPct") or 60.0),
+            )
 
         total_pkts = len(packets)
         truncated = total_pkts > limit
@@ -954,6 +1007,7 @@ async def get_raw_packets(
             "refuelSpikes": refuel_spikes,
             "dropSpikes": drop_spikes,
             "sloshSpikes": slosh_spikes,
+            "classProfile": raw_cls_prof,
             "firstTs": packets[0]["ts"] if packets else None,
             "lastTs": packets[-1]["ts"] if packets else None,
             "startDate": start_s,
@@ -1053,7 +1107,13 @@ async def get_tv_monitor(
         fuel_events = ev_res if isinstance(ev_res, list) else []
         chart_map = chart_res if isinstance(chart_res, dict) else {}
         if chart_map:
-            live_tv_drains = detect_raw_chart_drains(chart_map, fuel_events, start_date=yest_str, end_date=today_str)
+            live_tv_drains = detect_raw_chart_drains(
+                chart_map,
+                fuel_events,
+                start_date=yest_str,
+                end_date=today_str,
+                asset_meta_by_name=asset_meta,
+            )
             if live_tv_drains:
                 fuel_events = list(fuel_events) + live_tv_drains
 
@@ -1170,6 +1230,14 @@ async def get_tv_monitor(
                 med = vals[len(vals) // 2]
                 smooth_pts.append((bkey * 30 * 60 * 1000 + 15 * 60 * 1000, med))
 
+            am_tv = asset_meta.get(nm, {})
+            tv_prof = resolve_asset_class_profile(
+                str(am_tv.get("assetClassName") or ""),
+                nm,
+                max(float(am_tv.get("assetCapacity") or 0.0), max_l),
+            )
+            tv_burn_cap = float(tv_prof.get("maxPhysicalBurnLhr") or 45.0)
+
             for i in range(1, len(smooth_pts)):
                 t0, v0 = smooth_pts[i - 1]
                 t1, v1 = smooth_pts[i]
@@ -1177,8 +1245,8 @@ async def get_tv_monitor(
                 if dt_hr <= 0 or dt_hr > 4.0:
                     continue
                 delta = v0 - v1  # positive = true fuel consumed (negative = refuel rise, ignored here)
-                # Cap physical burn at 45 L/hr per machine to reject calibration glitches/drains
-                if 0.2 < delta <= (45.0 * dt_hr):
+                # Cap physical burn at class-specific ceiling to reject calibration glitches/drains
+                if 0.2 < delta <= (tv_burn_cap * dt_hr):
                     dt_ist = _chart_ms_to_ist(t1)
                     sid = hr_to_shift(dt_ist.hour)
                     sh_idx = dt_to_shift_hr_idx(dt_ist, sid)
@@ -3113,6 +3181,7 @@ async def get_drain_list(
         # Supplement with live raw LLS drain detection for recent/today's stream (catches drains before Beta batch sync!)
         today_ist_s = datetime.now(IST_TZ).strftime("%Y-%m-%d")
         recent_start = max(start_s, (datetime.now(IST_TZ) - timedelta(days=1)).strftime("%Y-%m-%d"))
+        asset_by_key = {(a.get("name") or "").strip().upper(): a for a in asset_list if a.get("name")}
         if asset_list and end_s >= recent_start:
             aids_scan = [a["id"] for a in asset_list if a.get("id")][:80]
             q_st_live = (
@@ -3132,13 +3201,18 @@ async def get_drain_list(
                     incoming_auth=authorization,
                 )
                 if isinstance(cd_live, dict):
-                    live_drains = detect_raw_chart_drains(cd_live, ev_list, start_date=start_s, end_date=end_s)
+                    live_drains = detect_raw_chart_drains(
+                        cd_live,
+                        ev_list,
+                        start_date=start_s,
+                        end_date=end_s,
+                        asset_meta_by_name=asset_by_key,
+                    )
                     if live_drains:
                         ev_list.extend(live_drains)
             except Exception:
                 pass
 
-        asset_by_key = {(a.get("name") or "").strip().upper(): a for a in asset_list if a.get("name")}
         raw_drains = []
         counts_by_veh: dict[str, int] = {}
         for ev in ev_list:
@@ -3479,6 +3553,11 @@ async def get_drain_forensics(
             step = max(1, len(trail_coords) // 120)
             trail_coords = trail_coords[::step]
 
+        tank_est_for = max(
+            float(asset_info.get("assetCapacity") or 0.0),
+            max((p["fuelL"] for p in packets if p.get("fuelL") is not None), default=0.0),
+        )
+        cls_profile = resolve_asset_class_profile(asset_class, asset_name, tank_est_for)
         sid, s_lbl = shift_from_clock(st_norm)
         forensics = evaluate_drain_forensics(
             packets=packets,
@@ -3488,12 +3567,17 @@ async def get_drain_forensics(
             shift_id=sid,
             inside_geofence=inside_gf,
             geofence_name=gf_name,
+            class_profile=cls_profile,
         )
 
-        # Stationary Dwell Proof at Drain Location (how long the machine stayed parked at this exact spot)
+        # Stationary Dwell Proof at Drain Location (class-specific dwell radius & stationary speed ceiling)
         dwell_info = None
         if pin_g and gps_pts:
-            DWELL_RADIUS_M = 45.0
+            DWELL_RADIUS_M = float(cls_profile.get("dwellRadiusM") or 40.0)
+            STAT_SPD_LIMIT = float(cls_profile.get("stationarySpeedKph") or 2.0)
+            ACTIVE_MOVE_M = float(cls_profile.get("activeMoveDistM") or 60.0)
+            MAX_CLASS_BURN = float(cls_profile.get("maxPhysicalBurnLhr") or 45.0)
+            CLS_LABEL = str(cls_profile.get("classLabel") or asset_class or "Equipment")
             p_lat, p_lon = pin_g["lat"], pin_g["lon"]
             pin_idx = min(len(gps_pts) - 1, max(0, bisect_left(gps_ts, st_ms)))
             if pin_idx > 0 and abs(gps_ts[pin_idx - 1] - st_ms) < abs(gps_ts[pin_idx] - st_ms):
@@ -3533,7 +3617,7 @@ async def get_drain_forensics(
             avg_spd = forensics.get("avgSpeedKph")
             ign_st = forensics.get("ignStateDuring") or "UNKNOWN"
             veh_st = forensics.get("statusDuring") or "UNKNOWN"
-            is_stationary = (avg_spd is None or avg_spd <= 2.0) and max_disp_m <= 30.0
+            is_stationary = (avg_spd is None or avg_spd <= STAT_SPD_LIMIT) and max_disp_m <= DWELL_RADIUS_M
             engine_off_like = (ign_st == "OFF") or (ign_st == "UNKNOWN" and veh_st == "N")
 
             d_start_str = datetime.fromtimestamp(dwell_start_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -3542,27 +3626,29 @@ async def get_drain_forensics(
 
             if is_stationary and engine_off_like:
                 narrative = (
-                    f"Equipment remained stationary within {max_disp_m:.0f} m at {loc_label} for {total_min:.1f} min "
+                    f"{CLS_LABEL} remained stationary within {max_disp_m:.0f} m (class dwell radius ±{DWELL_RADIUS_M:.0f} m) at {loc_label} for {total_min:.1f} min "
                     f"({before_min:.1f} min before drain, {during_min:.1f} min during, {after_min:.1f} min after) "
-                    f"with zero movement ({avg_spd if avg_spd is not None else 0.0:.1f} km/h) and engine OFF / parked "
+                    f"with zero movement ({avg_spd if avg_spd is not None else 0.0:.1f} km/h ≤ {STAT_SPD_LIMIT:.1f} km/h) and engine OFF / parked "
                     f"(IGN {ign_st}, Status {veh_st}) while -{abs(volume):.1f} L dropped at {forensics['drainRateLhr']:.0f} L/hr."
                 )
             elif is_stationary:
                 narrative = (
-                    f"Equipment stayed stationary within {max_disp_m:.0f} m at {loc_label} for {total_min:.1f} min "
+                    f"{CLS_LABEL} stayed stationary within {max_disp_m:.0f} m (class dwell radius ±{DWELL_RADIUS_M:.0f} m vs typical work move {ACTIVE_MOVE_M:.0f} m) at {loc_label} for {total_min:.1f} min "
                     f"({before_min:.1f} min before drain, {during_min:.1f} min during, {after_min:.1f} min after) "
                     f"with no travel ({avg_spd if avg_spd is not None else 0.0:.1f} km/h; IGN {ign_st}, Status {veh_st}) "
-                    f"while -{abs(volume):.1f} L dropped at {forensics['drainRateLhr']:.0f} L/hr (normal idle/burn is <45 L/hr)."
+                    f"while -{abs(volume):.1f} L dropped at {forensics['drainRateLhr']:.0f} L/hr ({CLS_LABEL} max physical burn is ~{MAX_CLASS_BURN:.0f} L/hr)."
                 )
             else:
                 narrative = (
-                    f"Equipment was near {loc_label} for {total_min:.1f} min (max displacement {max_disp_m:.0f} m, "
+                    f"{CLS_LABEL} was near {loc_label} for {total_min:.1f} min (max displacement {max_disp_m:.0f} m vs ±{DWELL_RADIUS_M:.0f} m class radius, "
                     f"avg speed {avg_spd if avg_spd is not None else 0.0:.1f} km/h; IGN {ign_st}, Status {veh_st}) "
                     f"during the -{abs(volume):.1f} L drop."
                 )
 
             dwell_info = {
                 "radiusM": DWELL_RADIUS_M,
+                "activeMoveDistM": ACTIVE_MOVE_M,
+                "stationarySpeedLimitKph": STAT_SPD_LIMIT,
                 "startTs": d_start_str,
                 "endTs": d_end_str,
                 "beforeMin": before_min,
@@ -3628,6 +3714,7 @@ async def get_drain_forensics(
                 "address": address,
             },
             "forensics": forensics,
+            "classProfile": cls_profile,
             "geo": {
                 "hasGps": bool(pin_g),
                 "lat": pin_g["lat"] if pin_g else None,

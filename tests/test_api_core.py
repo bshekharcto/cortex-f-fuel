@@ -352,3 +352,75 @@ def test_realtime_raw_chart_drain_detector_catches_sustained_and_ignores_slosh()
         [{"vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", "event": "Draining", "startTime": found[0]["startTime"], "volume": 24.5}],
     )
     assert dup == []
+
+
+def test_asset_class_profiles_differentiate_tipper_dozer_excavator_drill_crane():
+    from core.class_profiles import build_fleet_class_stats, resolve_asset_class_profile
+
+    tipper = resolve_asset_class_profile("Tipper truck", "BEML-DUMPER-60714", 650.0)
+    dozer = resolve_asset_class_profile("Dozer", "BEML-DOZER-13932", 520.0)
+    exc_std = resolve_asset_class_profile("Excavator general", "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", 600.0)
+    exc_hvy = resolve_asset_class_profile("Excavator medium", "HYDRAULIC EXCAVATOR-10199", 1100.0)
+    drill = resolve_asset_class_profile("Drill machine", "DRILL REL-6021811", 510.0)
+    crane = resolve_asset_class_profile("Crane", "CRANE-40T", 120.0)
+
+    # Distinct drain volume/velocity triggers & dwell/move distances per class
+    assert tipper["drainMinVolumeL"] == 20.0 and tipper["dwellRadiusM"] == 45.0 and tipper["activeMoveDistM"] == 250.0
+    assert dozer["drainMinVolumeL"] == 20.0 and dozer["dwellRadiusM"] == 35.0 and dozer["activeMoveDistM"] == 60.0
+    assert exc_std["drainMinVolumeL"] == 15.0 and exc_std["dwellRadiusM"] == 25.0 and exc_std["maxPhysicalBurnLhr"] == 40.0
+    assert exc_hvy["classKey"] == "excavator_heavy" and exc_hvy["maxPhysicalBurnLhr"] == 60.0 and exc_hvy["drainMinRateLhr"] == 240.0
+    assert drill["dwellRadiusM"] == 20.0 and drill["stationarySpeedKph"] == 1.0
+    assert crane["drainMinVolumeL"] == 10.0 and crane["maxPhysicalBurnLhr"] == 15.0
+
+    # Dynamic fleet calibration from live history
+    fleet_assets = [
+        {"name": "DUMPER-1", "assetClass": "Tipper truck", "capacity": 650, "avgHourlyConsumption": 42.0, "engineOnSec": 36000, "totalFuelConsumption": 400},
+        {"name": "DUMPER-2", "assetClass": "Tipper truck", "capacity": 680, "avgHourlyConsumption": 50.0, "engineOnSec": 36000, "totalFuelConsumption": 500},
+        {"name": "DUMPER-3", "assetClass": "Tipper truck", "capacity": 620, "avgHourlyConsumption": 28.0, "engineOnSec": 36000, "totalFuelConsumption": 280},
+    ]
+    stats = build_fleet_class_stats(fleet_assets)
+    cal_tipper = resolve_asset_class_profile("Tipper truck", "DUMPER-1", 650.0, stats)
+    assert cal_tipper["calibrationMode"] == "Fleet-Calibrated"
+    assert cal_tipper["fleetStats"]["assetCount"] == 3
+    assert cal_tipper["maxPhysicalBurnLhr"] >= 55.0
+
+    # Class-aware raw chart detector: 17 L drop at 510 L/hr (in 120s) -> caught on Excavator (>=15L) & Crane (>=10L),
+    # ignored on Tipper (>=20L)!
+    t0 = 1_798_371_915_000
+    pts_17l = [
+        [t0 - 180_000, 500.0],
+        [t0 - 60_000, 500.0],
+        [t0, 500.0],
+        [t0 + 60_000, 490.0],
+        [t0 + 120_000, 483.0],
+        [t0 + 300_000, 483.0],
+        [t0 + 540_000, 482.8],
+        [t0 + 780_000, 483.1],
+    ]
+    res_cls = detect_raw_chart_drains(
+        {"BEML-DUMPER-TEST": {"canData": pts_17l}, "ZAXIS-EXC-TEST": {"canData": pts_17l}},
+        [],
+        asset_meta_by_name={
+            "BEML-DUMPER-TEST": {"assetClass": "Tipper truck", "capacity": 650},
+            "ZAXIS-EXC-TEST": {"assetClass": "Excavator general", "capacity": 600},
+        },
+    )
+    assert [r["vehicle"] for r in res_cls] == ["ZAXIS-EXC-TEST"]
+    assert res_cls[0]["classProfileKey"] == "excavator"
+
+    # Class-aware forensic evaluation cites class ceiling & returns classProfile
+    foren = evaluate_drain_forensics(
+        packets=[
+            {"tsMs": t0 - 60_000, "fuelL": 110.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+            {"tsMs": t0 + 180_000, "fuelL": 98.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+            {"tsMs": t0 + 900_000, "fuelL": 98.0, "ign": 0, "speedKph": 0.0, "status": "N"},
+        ],
+        start_ms=t0,
+        end_ms=t0 + 180_000,
+        reported_volume_l=12.0,
+        shift_id="S3",
+        class_profile=crane,
+    )
+    assert foren["classProfile"]["classKey"] == "crane"
+    assert foren["maxClassBurnLhr"] == 15.0
+    assert any("Crane" in r for r in foren["reasons"])

@@ -774,6 +774,25 @@
 
     .noc-spec-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     @media (max-width: 1220px) { .noc-spec-grid { grid-template-columns: 1fr; } }
+
+    .noc-cls-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+    @media (max-width: 1240px) { .noc-cls-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 760px) { .noc-cls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .noc-cls-box {
+      padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--cx-border); background: var(--cx-surface-soft);
+    }
+    .noc-cls-k { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-faint); }
+    .noc-cls-v { font-size: 14px; font-weight: 700; color: var(--cx-text-strong); margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .noc-cls-s { font-size: 10.5px; color: var(--cx-text-muted); margin-top: 2px; line-height: 1.35; }
+    .noc-cls-foot {
+      margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--cx-border);
+      font-size: 11px; color: var(--cx-text-muted);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .noc-cls-matrix-row.is-current td {
+      background: var(--cx-primary-soft); font-weight: 600; color: var(--cx-text-strong);
+    }
     .kv-list { display: flex; flex-direction: column; }
     .kv-row {
       display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
@@ -2143,6 +2162,43 @@
                     <span class="badge badge-purple">Timestream</span>
                   </div>
                   <div class="kv-list" id="noc-kv-motion"></div>
+                </div>
+              </div>
+
+              <!-- Asset-Class Drain & Movement Reference Profile (Empirically Calibrated per Equipment Class) -->
+              <div class="cx-card" id="noc-class-profile-card" style="padding:14px 16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span style="font-size:12.5px;font-weight:700;color:var(--cx-text-strong)">Drain &amp; Movement Reference Profile</span>
+                    <span class="badge badge-indigo" id="noc-cp-class">—</span>
+                    <span class="badge badge-neutral" id="noc-cp-mobility">—</span>
+                    <span class="badge badge-teal" id="noc-cp-mode">—</span>
+                  </div>
+                  <button class="noc-mini-pill" id="noc-cp-compare-btn" onclick="toggleNocClassCompare()" title="Compare thresholds across Tipper, Dozer, Excavator, Drill, Tanker, Crane &amp; Grader">
+                    Compare All Classes ▾
+                  </button>
+                </div>
+                <div class="noc-cls-grid" id="noc-cp-grid"></div>
+                <div class="noc-cls-foot" id="noc-cp-foot"></div>
+                <div id="noc-cp-compare-wrap" style="display:none;margin-top:12px">
+                  <div class="table-wrap" style="border:1px solid var(--cx-border);border-radius:8px">
+                    <table class="cx-table compact">
+                      <thead>
+                        <tr>
+                          <th>Asset Class</th>
+                          <th>Mobility Pattern</th>
+                          <th class="num">Normal Burn</th>
+                          <th class="num">Max Burn Cap</th>
+                          <th class="num">Drain Trigger</th>
+                          <th class="num">Flat Shelf (Pre/Post)</th>
+                          <th class="num">Stationary Speed</th>
+                          <th class="num">Dwell Radius</th>
+                          <th class="num">Work Move Dist</th>
+                        </tr>
+                      </thead>
+                      <tbody id="noc-cp-compare-tbody"></tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
 
@@ -4749,6 +4805,89 @@
       renderNocChart(ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0]);
     }
 
+    let nocClassCompareOpen = false;
+    function toggleNocClassCompare() {
+      nocClassCompareOpen = !nocClassCompareOpen;
+      const wrap = document.getElementById("noc-cp-compare-wrap");
+      const btn = document.getElementById("noc-cp-compare-btn");
+      if (wrap) wrap.style.display = nocClassCompareOpen ? "block" : "none";
+      if (btn) btn.textContent = nocClassCompareOpen ? "Hide Class Matrix ▴" : "Compare All Classes ▾";
+    }
+
+    function renderNocClassProfile(a) {
+      const p = a && a.drainProfile ? a.drainProfile : null;
+      const card = document.getElementById("noc-class-profile-card");
+      if (!card) return;
+      if (!p) {
+        card.style.display = "none";
+        return;
+      }
+      card.style.display = "block";
+      document.getElementById("noc-cp-class").textContent = p.classLabel || a.assetClass || "Equipment";
+      document.getElementById("noc-cp-mobility").textContent = p.mobilityType || "General Fleet";
+      const modeEl = document.getElementById("noc-cp-mode");
+      modeEl.textContent = p.calibrationMode || "Reference Baseline";
+      modeEl.className = "badge " + (p.calibrationMode === "Fleet-Calibrated" ? "badge-positive" : "badge-teal");
+
+      const fs = p.fleetStats || {};
+      const burnRefSub = fs.burnP50Lhr != null && fs.burnP90Lhr != null
+        ? `Fleet p50 ${fs.burnP50Lhr} · p90 ${fs.burnP90Lhr} L/hr (n=${fs.assetCount || 1})`
+        : `Normal ${p.normalBurnRangeLhr[0]}–${p.normalBurnRangeLhr[1]} L/hr`;
+
+      document.getElementById("noc-cp-grid").innerHTML = `
+        <div class="noc-cls-box">
+          <div class="noc-cls-k">Drain Alert Trigger</div>
+          <div class="noc-cls-v mono">≥ ${Number(p.drainMinVolumeL).toFixed(0)} L @ ≥ ${Number(p.drainMinRateLhr).toFixed(0)} L/h</div>
+          <div class="noc-cls-s">Flat shelf guard: Pre ≤ ${p.preShelfMaxSpanL} L · Post ≤ ${p.postShelfMaxSpanL} L</div>
+        </div>
+        <div class="noc-cls-box">
+          <div class="noc-cls-k">Max Physical Burn Cap</div>
+          <div class="noc-cls-v mono">${Number(p.maxPhysicalBurnLhr).toFixed(0)} L/hr</div>
+          <div class="noc-cls-s">${burnRefSub}</div>
+        </div>
+        <div class="noc-cls-box">
+          <div class="noc-cls-k">Stationary Speed Limit</div>
+          <div class="noc-cls-v mono">≤ ${Number(p.stationarySpeedKph).toFixed(1)} km/h</div>
+          <div class="noc-cls-s">Active-motion slosh guard ≥ ${Number(p.movingSloshSpeedKph).toFixed(1)} km/h</div>
+        </div>
+        <div class="noc-cls-box">
+          <div class="noc-cls-k">Dwell &amp; Work Move Dist</div>
+          <div class="noc-cls-v mono">±${Number(p.dwellRadiusM).toFixed(0)} m dwell</div>
+          <div class="noc-cls-s">Typical operating travel ≥ ${Number(p.activeMoveDistM).toFixed(0)} m</div>
+        </div>
+        <div class="noc-cls-box">
+          <div class="noc-cls-k">Slosh &amp; Spike Filter</div>
+          <div class="noc-cls-v mono">≥ ${Number(p.sloshRecoveryPct).toFixed(0)}% rebound</div>
+          <div class="noc-cls-s">Packet spike flag ≥ ${Number(p.packetSpikeThresholdL).toFixed(0)} L · Rapid ≥ ${Number(p.forensicRapidRateLhr).toFixed(0)} L/h</div>
+        </div>
+      `;
+
+      document.getElementById("noc-cp-foot").innerHTML = `
+        <span><strong>Calibration:</strong> ${p.calibrationBasis || "Empirical class baseline"}</span>
+        <span style="color:var(--cx-text-faint)">${p.rationale || ""}</span>
+      `;
+
+      const catalog = Array.isArray(RAW.classProfiles) ? RAW.classProfiles : [];
+      const tbody = document.getElementById("noc-cp-compare-tbody");
+      if (tbody && catalog.length) {
+        tbody.innerHTML = catalog.map(c => {
+          const isCur = c.classKey === p.classKey;
+          return `
+            <tr class="noc-cls-matrix-row ${isCur ? 'is-current' : ''}">
+              <td>${c.classLabel}${isCur ? ' <span class="badge badge-indigo" style="margin-left:4px;font-size:9.5px">Active</span>' : ''}</td>
+              <td style="color:var(--cx-text-muted)">${c.mobilityType}</td>
+              <td class="num mono">${c.normalBurnRangeLhr[0]}–${c.normalBurnRangeLhr[1]} L/h</td>
+              <td class="num mono">${Number(c.maxPhysicalBurnLhr).toFixed(0)} L/h</td>
+              <td class="num mono">≥${Number(c.drainMinVolumeL).toFixed(0)}L @ ≥${Number(c.drainMinRateLhr).toFixed(0)}L/h</td>
+              <td class="num mono">≤${c.preShelfMaxSpanL} / ≤${c.postShelfMaxSpanL} L</td>
+              <td class="num mono">≤ ${Number(c.stationarySpeedKph).toFixed(1)} km/h</td>
+              <td class="num mono">±${Number(c.dwellRadiusM).toFixed(0)} m</td>
+              <td class="num mono">≥ ${Number(c.activeMoveDistM).toFixed(0)} m</td>
+            </tr>`;
+        }).join("");
+      }
+    }
+
     function kv(k, v, cls = "") {
       return `<div class="kv-row"><span class="kv-k">${k}</span><span class="kv-v ${cls}">${v}</span></div>`;
     }
@@ -4783,7 +4922,7 @@
       document.getElementById("noc-kpis").innerHTML = `
         <div class="noc-tile"><div class="noc-tile-label">Current Tank (CMR)</div><div class="noc-tile-val mono" style="color:var(--cx-blue)">${a.currentFuelLevel.toFixed(1)} L</div><div class="noc-tile-sub">Open SMR: ${a.initialFuelLevel.toFixed(1)} L · Net ${a.netChange >= 0 ? '+' : ''}${a.netChange.toFixed(1)} L</div></div>
         <div class="noc-tile"><div class="noc-tile-label">${rangeTag} Fuel Consumed</div><div class="noc-tile-val mono">${a.totalFuelConsumption.toFixed(1)} L</div><div class="noc-tile-sub">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) + ' · ' + ((a.totalFuelConsumption*2.68)/1000).toFixed(2) + ' tCO₂' : 'Negative/Zero burn'}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Burn Rate vs Target</div><div class="noc-tile-val mono">${a.avgHourlyConsumption.toFixed(2)} L/hr</div><div class="noc-tile-sub">Default Target: ${a.defaultTarget ? a.defaultTarget.toFixed(1) + ' L/hr' : 'Unconfigured'}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Burn Rate vs Target</div><div class="noc-tile-val mono">${a.avgHourlyConsumption.toFixed(2)} L/hr</div><div class="noc-tile-sub">${a.defaultTarget ? `Target: ${a.defaultTarget.toFixed(1)} L/hr` : `Class Max: ${(a.drainProfile?.maxPhysicalBurnLhr || 45).toFixed(0)} L/hr`}</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Refuels / Drains (${rangeTag})</div><div class="noc-tile-val mono" style="color:${a.drain14dVol > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">+${a.refuelingTotal.toFixed(0)} / -${a.drain14dVol.toFixed(1)} L</div><div class="noc-tile-sub">${a.refuelingCount} refills · ${a.drain14dCount} drain event(s)</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Engine ON / Idle / OFF</div><div class="noc-tile-val mono">${a.onHrs.toFixed(1)}h ON</div><div class="noc-tile-sub">Idle: ${a.idleHrs.toFixed(1)}h · OFF: ${(a.engineOffSec/3600).toFixed(1)}h</div></div>
         <div class="noc-tile"><div class="noc-tile-label">Voltage Range &amp; Cutoff</div><div class="noc-tile-val mono" style="color:var(--cx-teal)">${vRange}</div><div class="noc-tile-sub">Target Cutoff: ${a.recommendedCutoff || '—'}</div></div>
@@ -4824,6 +4963,9 @@
         kv("Current Voltage Setup", a.voltageSetup || "—"),
         kv("Engineering Verdict", t.verdict ? `${t.verdict}${t.reason ? ' — ' + t.reason : ''}` : "Verified Active")
       ].join("");
+
+      // Render Asset-Class Drain & Movement Reference Profile Card
+      renderNocClassProfile(a);
 
       // Tab 1: Daily Sensor Audit Ledger (strictly synced to selected range)
       const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL" && isDateInActiveRange(r.date));
