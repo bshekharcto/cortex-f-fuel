@@ -257,12 +257,16 @@ def detect_raw_chart_drains(
     start_date: str | None = None,
     end_date: str | None = None,
     min_loss_l: float = 15.0,
-    min_rate_lhr: float = 300.0,
+    min_rate_lhr: float = 400.0,
 ) -> list[dict[str, Any]]:
     """
-    Real-time raw-LLS drain detector on /omnicomm/chartData so Cortex-F catches actual sustained
-    withdrawals immediately even when Cognecto Beta's batch /omnicomm/fuel-events hasn't synced yet.
-    Strict anti-slosh filters (high velocity + low median & peak recovery) reject excavator tilt dips.
+    Real-time raw-LLS step-function drain detector on /omnicomm/chartData.
+    Catches real sustained withdrawals immediately even when Cognecto Beta's batch /fuel-events
+    hasn't synced yet, while rejecting active haul/digging burn and slope slosh:
+      1. Calm/flat pre-drop shelf over prior 10 min (pre_span <= 3.5 L)
+      2. Sharp plunge >= 15 L within <= 120s at >= 400 L/hr
+      3. Calm/flat post-drop shelf over next 3..20 min (post_span <= 4.5 L)
+      4. Sustained net loss >= 15 L with < 25% median recovery & < 30% peak recovery
     Deduplicates against any existing Beta drain within +/-20 min on the same vehicle.
     """
     from datetime import timezone
@@ -289,7 +293,7 @@ def detect_raw_chart_drains(
         if not isinstance(entry, dict):
             continue
         can_pts = entry.get("canData") or []
-        if len(can_pts) < 6:
+        if len(can_pts) < 8:
             continue
         veh = str(raw_name).strip()
         veh_k = veh.upper()
@@ -305,44 +309,54 @@ def detect_raw_chart_drains(
             min_v = v0
             for j in range(i + 1, n):
                 dt_s = (pts[j][0] - t0) / 1000.0
-                if dt_s > 240.0:
+                if dt_s > 120.0:
                     break
                 if pts[j][1] < min_v:
                     min_v = pts[j][1]
                     best_j = j
 
             if best_j is not None and (v0 - min_v) >= min_loss_l:
-                pre_vals = [pts[k][1] for k in range(max(0, i - 15), i + 1) if (t0 - pts[k][0]) <= 300_000]
-                pre_base = _median(pre_vals) if pre_vals else v0
+                # 1. Require flat pre-drop shelf over previous 10 min (rejects active hauling/digging!)
+                pre_vals = [pts[k][1] for k in range(max(0, i - 30), i + 1) if 0 <= (t0 - pts[k][0]) <= 600_000]
+                if len(pre_vals) < 3:
+                    i += 1
+                    continue
+                pre_span = max(pre_vals) - min(pre_vals)
+                pre_base = _median(pre_vals)
+                if pre_span > 3.5:
+                    i += 1
+                    continue
+
+                # Tighten exact start & tail of plunge
                 st_i = i
                 while st_i + 1 < best_j and pts[st_i + 1][1] >= pre_base - 1.5:
                     st_i += 1
                 t_st = pts[st_i][0]
                 t_en = pts[best_j][0]
+                while best_j + 1 < n and (pts[best_j + 1][0] - t_en) <= 90_000 and pts[best_j + 1][1] < min_v:
+                    best_j += 1
+                    min_v = pts[best_j][1]
+                    t_en = pts[best_j][0]
+
                 dur_s = max(30.0, (t_en - t_st) / 1000.0)
                 obs_drop = pre_base - min_v
                 rate_lhr = obs_drop / (dur_s / 3600.0)
 
                 if obs_drop >= min_loss_l and rate_lhr >= min_rate_lhr:
+                    # 2. Require flat post-drop shelf over next 3..20 min (zero slosh rebound, zero heavy active burn!)
                     post_all = [pts[k][1] for k in range(best_j + 1, n) if 60_000 <= (pts[k][0] - t_en) <= 1_200_000]
-                    post_late = [pts[k][1] for k in range(best_j + 1, n) if 180_000 <= (pts[k][0] - t_en) <= 1_500_000]
-                    check_vals = post_late if len(post_late) >= 3 else (post_all if len(post_all) >= 2 else [])
-                    if check_vals:
-                        settled = _median(check_vals)
+                    post_late = [pts[k][1] for k in range(best_j + 1, n) if 180_000 <= (pts[k][0] - t_en) <= 1_200_000]
+                    if len(post_late) >= 3:
+                        post_span = max(post_late) - min(post_late)
+                        settled = _median(post_late)
                         post_peak = max(post_all) if post_all else settled
                         net_loss = pre_base - settled
                         med_rec_pct = ((settled - min_v) / max(obs_drop, 1.0)) * 100.0
                         peak_rec_pct = ((post_peak - min_v) / max(obs_drop, 1.0)) * 100.0
 
-                        if net_loss >= min_loss_l and med_rec_pct < 30.0 and peak_rec_pct < 35.0:
-                            # Expand end timestamp by up to 60s if drop continued slightly after initial plunge
-                            ext_en = t_en
-                            for k in range(best_j + 1, min(n, best_j + 5)):
-                                if (pts[k][0] - t_en) <= 90_000 and pts[k][1] < min_v:
-                                    min_v = pts[k][1]
-                                    ext_en = pts[k][0]
+                        if post_span <= 4.5 and net_loss >= min_loss_l and med_rec_pct < 25.0 and peak_rec_pct < 30.0:
                             s0 = datetime.fromtimestamp(t_st / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-                            s1 = datetime.fromtimestamp(max(ext_en, t_st + 30_000) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                            s1 = datetime.fromtimestamp(max(t_en, t_st + 30_000) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                             d_iso = s0[:10]
                             in_range = (not start_date or d_iso >= start_date) and (not end_date or d_iso <= end_date)
                             is_dup = any(
@@ -360,7 +374,7 @@ def detect_raw_chart_drains(
                                     "address": "Live LLS Sensor Detection",
                                     "source": "cortex_live_lls",
                                 })
-                            while i < n and pts[i][0] <= ext_en + 900_000:
+                            while i < n and pts[i][0] <= t_en + 900_000:
                                 i += 1
                             continue
             i += 1

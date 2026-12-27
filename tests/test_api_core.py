@@ -327,6 +327,18 @@ def test_realtime_raw_chart_drain_detector_catches_sustained_and_ignores_slosh()
                 [t0 + 540_000, 544.0],
             ]
         },
+        "ACTIVE HAUL DUMPER": {
+            "canData": [
+                [t0 - 300_000, 415.0],
+                [t0 - 180_000, 408.0],
+                [t0 - 60_000, 400.0],
+                [t0, 396.0],
+                [t0 + 60_000, 378.0],
+                [t0 + 240_000, 375.0],
+                [t0 + 480_000, 369.0],
+                [t0 + 720_000, 362.0],
+            ]
+        },
     }
     found = detect_raw_chart_drains(chart_map, [], start_date="2026-12-27", end_date="2026-12-27")
     assert len(found) == 1
