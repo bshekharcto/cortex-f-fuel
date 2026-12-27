@@ -320,6 +320,26 @@ def test_tc21_to_tc24_page_dwell_tracking_csv_and_downstream_compat(iam_client):
     assert tc.get("/api/cortex/map-geofences", headers=u_hdr).status_code == 200
     assert tc.get("/api/cortex/ai-trips/repo", headers=u_hdr).status_code == 200
 
+    # New 20+ User Activity Master-Detail endpoints + per-user CSV export
+    usum = tc.get("/api/cortex/admin/activity/users-summary?days=30", headers=su_hdr)
+    assert usum.status_code == 200
+    ulist = usum.json()["users"]
+    assert len(ulist) == 1
+    uid = ulist[0]["userId"]
+    assert ulist[0]["totalTimeSec"] >= 95.0
+    assert ulist[0]["topPage"] == "drains"
+    assert ulist[0]["pageBreakdown"]["drains"] >= 45.0
+
+    udet = tc.get(f"/api/cortex/admin/activity/user-detail/{uid}?days=30", headers=su_hdr)
+    assert udet.status_code == 200
+    dj = udet.json()
+    assert dj["kpis"]["totalSessions"] == 1
+    assert len(dj["sessions"][0]["pageTrail"]) == 3
+    assert dj["byPage"][0]["page"] == "drains"
+
+    ucsv = tc.get(f"/api/cortex/admin/activity/export-csv?kind=user&userId={uid}&days=30", headers=su_hdr)
+    assert ucsv.status_code == 200 and "DRN-19068" in ucsv.text
+
     # Clean logout ends active session
     assert tc.post("/api/cortex/auth/logout", headers=u_hdr).status_code == 200
     assert tc.get("/api/cortex/auth/me", headers=u_hdr).status_code == 401

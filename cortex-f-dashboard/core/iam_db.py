@@ -20,6 +20,7 @@ from core.crypto import (
     normalize_phone,
     verify_secret,
 )
+from core.geocoder import geo_grid_key, parse_user_agent
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
@@ -176,6 +177,7 @@ class IAMDatabase:
                 lat {flt},
                 lon {flt},
                 accuracy_m {flt},
+                location_label TEXT,
                 revoked_by_ip TEXT,
                 revoked_by_lat {flt},
                 revoked_by_lon {flt}
@@ -209,8 +211,17 @@ class IAMDatabase:
                 lat {flt},
                 lon {flt},
                 accuracy_m {flt},
+                location_label TEXT,
                 meta_json TEXT,
                 created_at {flt} NOT NULL
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS geo_cache (
+                grid_key TEXT PRIMARY KEY,
+                short_label TEXT NOT NULL,
+                full_address TEXT NOT NULL,
+                updated_at {flt} NOT NULL
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status)",
@@ -223,6 +234,81 @@ class IAMDatabase:
         with self._conn() as conn:
             for stmt in ddl:
                 self._exec(conn, stmt)
+            # Idempotent migration for existing Neon Postgres / SQLite tables created before location_label
+            for tbl in ("sessions", "audit_events"):
+                try:
+                    if self.is_postgres:
+                        self._exec(conn, f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS location_label TEXT")
+                    else:
+                        cols = {r["name"] for r in self._fetchall(conn, f"PRAGMA table_info({tbl})")}
+                        if "location_label" not in cols:
+                            self._exec(conn, f"ALTER TABLE {tbl} ADD COLUMN location_label TEXT")
+                except Exception:
+                    pass
+
+    def get_cached_geo(self, grid_key: str) -> tuple[str, str] | None:
+        with self._conn() as conn:
+            row = self._fetchone(conn, "SELECT short_label, full_address FROM geo_cache WHERE grid_key = ?", (grid_key,))
+            if not row:
+                return None
+            return str(row["short_label"]), str(row["full_address"])
+
+    def save_cached_geo(self, grid_key: str, short_label: str, full_address: str) -> None:
+        now = _now_ts()
+        with self._conn() as conn:
+            if self.is_postgres:
+                self._exec(
+                    conn,
+                    """
+                    INSERT INTO geo_cache (grid_key, short_label, full_address, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT (grid_key) DO UPDATE SET short_label = EXCLUDED.short_label, full_address = EXCLUDED.full_address, updated_at = EXCLUDED.updated_at
+                    """,
+                    (grid_key, short_label[:160], full_address[:260], now),
+                )
+            else:
+                self._exec(
+                    conn,
+                    "INSERT OR REPLACE INTO geo_cache (grid_key, short_label, full_address, updated_at) VALUES (?, ?, ?, ?)",
+                    (grid_key, short_label[:160], full_address[:260], now),
+                )
+
+    def get_missing_location_coords(self, limit: int = 25) -> list[tuple[float, float]]:
+        with self._conn() as conn:
+            rows = self._fetchall(
+                conn,
+                """
+                SELECT lat, lon FROM sessions WHERE lat IS NOT NULL AND lon IS NOT NULL AND (location_label IS NULL OR location_label = '')
+                UNION
+                SELECT lat, lon FROM audit_events WHERE lat IS NOT NULL AND lon IS NOT NULL AND (location_label IS NULL OR location_label = '')
+                LIMIT ?
+                """,
+                (int(limit),),
+            )
+            seen: dict[str, tuple[float, float]] = {}
+            for r in rows:
+                lat, lon = float(r["lat"]), float(r["lon"])
+                k = geo_grid_key(lat, lon)
+                if k not in seen:
+                    seen[k] = (lat, lon)
+            return list(seen.values())
+
+    def backfill_location_label(self, lat: float, lon: float, label: str) -> None:
+        if not label:
+            return
+        with self._conn() as conn:
+            for tbl in ("sessions", "audit_events"):
+                self._exec(
+                    conn,
+                    f"""
+                    UPDATE {tbl}
+                    SET location_label = ?
+                    WHERE lat IS NOT NULL AND lon IS NOT NULL
+                      AND (location_label IS NULL OR location_label = '')
+                      AND ABS(lat - ?) < 0.002 AND ABS(lon - ?) < 0.002
+                    """,
+                    (label[:160], float(lat), float(lon)),
+                )
 
     def _seed_super_user(self) -> None:
         su_id = (os.getenv("CORTEX_SUPER_USER") or "super_user").strip()
@@ -692,10 +778,12 @@ class IAMDatabase:
         lat: float | None,
         lon: float | None,
         accuracy_m: float | None,
+        location_label: str | None = None,
         evict_prior: bool = True,
     ) -> tuple[str, int]:
         now = _now_ts()
         sid = "s_" + secrets.token_urlsafe(18)
+        loc_lbl = (location_label or "").strip()[:160] or None
         with self._conn() as conn:
             evicted = []
             if evict_prior:
@@ -723,6 +811,7 @@ class IAMDatabase:
                         lat=lat,
                         lon=lon,
                         accuracy_m=accuracy_m,
+                        location_label=loc_lbl,
                         meta={"evictedSid": old_s["sid"], "newSid": sid, "oldIp": old_s.get("ip_address")},
                         created_at=now,
                     )
@@ -732,8 +821,8 @@ class IAMDatabase:
                 """
                 INSERT INTO sessions (
                     sid, user_id, customer_id, status, beta_jwt, beta_jwt_exp,
-                    login_at, last_seen_at, ip_address, user_agent, lat, lon, accuracy_m
-                ) VALUES (?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    login_at, last_seen_at, ip_address, user_agent, lat, lon, accuracy_m, location_label
+                ) VALUES (?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sid,
@@ -748,6 +837,7 @@ class IAMDatabase:
                     lat,
                     lon,
                     accuracy_m,
+                    loc_lbl,
                 ),
             )
             self._insert_audit_tx(
@@ -764,6 +854,7 @@ class IAMDatabase:
                 lat=lat,
                 lon=lon,
                 accuracy_m=accuracy_m,
+                location_label=loc_lbl,
                 meta={"evictedPriorCount": len(evicted)},
                 created_at=now,
             )
@@ -971,6 +1062,7 @@ class IAMDatabase:
         lat: float | None,
         lon: float | None,
         accuracy_m: float | None,
+        location_label: str | None = None,
         meta: dict[str, Any] | None = None,
         created_at: float | None = None,
     ) -> None:
@@ -979,8 +1071,8 @@ class IAMDatabase:
             """
             INSERT INTO audit_events (
                 event_type, user_id, phone, full_name, customer_id, customer_name,
-                sid, ip_address, user_agent, lat, lon, accuracy_m, meta_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                sid, ip_address, user_agent, lat, lon, accuracy_m, location_label, meta_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event_type,
@@ -995,6 +1087,7 @@ class IAMDatabase:
                 lat,
                 lon,
                 accuracy_m,
+                (location_label or "").strip()[:160] or None,
                 json.dumps(meta or {}),
                 created_at or _now_ts(),
             ),
@@ -1041,9 +1134,11 @@ class IAMDatabase:
                     "idleSec": round(max(0.0, now - float(r["last_seen_at"])), 1),
                     "ipAddress": r.get("ip_address") or "",
                     "userAgent": r.get("user_agent") or "",
+                    "device": parse_user_agent(r.get("user_agent")),
                     "lat": r.get("lat"),
                     "lon": r.get("lon"),
                     "accuracyM": r.get("accuracy_m"),
+                    "locationLabel": r.get("location_label") or "",
                     "currentPage": pv["page"] if pv else "overview",
                     "currentContext": pv.get("context") if pv else "",
                 })
@@ -1098,9 +1193,11 @@ class IAMDatabase:
                     "sid": r.get("sid") or "",
                     "ipAddress": r.get("ip_address") or "",
                     "userAgent": r.get("user_agent") or "",
+                    "device": parse_user_agent(r.get("user_agent")),
                     "lat": r.get("lat"),
                     "lon": r.get("lon"),
                     "accuracyM": r.get("accuracy_m"),
+                    "locationLabel": r.get("location_label") or "",
                     "meta": meta,
                     "createdAtIst": _fmt_ist(r["created_at"]),
                 })
@@ -1155,7 +1252,7 @@ class IAMDatabase:
                 conn,
                 f"""
                 SELECT pv.*, u.phone, u.full_name, c.name AS customer_name, c.code AS customer_code,
-                       s.lat, s.lon, s.ip_address
+                       s.lat, s.lon, s.ip_address, s.location_label, s.user_agent
                 FROM page_visits pv
                 JOIN users u ON u.id = pv.user_id
                 LEFT JOIN customers c ON c.id = pv.customer_id
@@ -1203,8 +1300,334 @@ class IAMDatabase:
                         "durationSec": round(float(r.get("duration_sec") or 0.0), 1),
                         "lat": r.get("lat"),
                         "lon": r.get("lon"),
+                        "locationLabel": r.get("location_label") or "",
+                        "device": parse_user_agent(r.get("user_agent")),
                         "ipAddress": r.get("ip_address") or "",
                     }
                     for r in recent
                 ],
+            }
+
+    # ------------------------------------------------------------------
+    # Scalable 20+ User Activity Summary & Per-User Deep-Dive History
+    # ------------------------------------------------------------------
+    def get_users_activity_summary(
+        self,
+        *,
+        days: int = 30,
+        customer_id: int | None = None,
+        status: str = "ALL",
+        search: str | None = None,
+    ) -> list[dict[str, Any]]:
+        now = _now_ts()
+        cutoff = (now - days * 86400.0) if days and days > 0 else 0.0
+        with self._conn() as conn:
+            users = self._fetchall(conn, "SELECT * FROM users WHERE role != 'SUPER_ADMIN' ORDER BY full_name ASC")
+            all_cust_map: dict[int, list[dict[str, Any]]] = {}
+            for r in self._fetchall(
+                conn,
+                """
+                SELECT uc.user_id, c.id, c.name, c.code
+                FROM user_customers uc JOIN customers c ON c.id = uc.customer_id
+                ORDER BY c.name ASC
+                """,
+            ):
+                all_cust_map.setdefault(int(r["user_id"]), []).append(
+                    {"id": int(r["id"]), "name": r["name"], "code": r["code"]}
+                )
+
+            sess_rows = self._fetchall(
+                conn,
+                """
+                SELECT s.*, c.name AS customer_name, c.code AS customer_code
+                FROM sessions s
+                LEFT JOIN customers c ON c.id = s.customer_id
+                WHERE s.login_at >= ?
+                ORDER BY s.login_at DESC
+                """,
+                (cutoff,),
+            )
+            sess_by_user: dict[int, list[dict[str, Any]]] = {}
+            for s in sess_rows:
+                sess_by_user.setdefault(int(s["user_id"]), []).append(s)
+
+            pv_rows = self._fetchall(
+                conn,
+                """
+                SELECT user_id, page, COUNT(*) AS visits, SUM(duration_sec) AS total_sec
+                FROM page_visits
+                WHERE entered_at >= ?
+                GROUP BY user_id, page
+                """,
+                (cutoff,),
+            )
+            pv_by_user: dict[int, dict[str, dict[str, Any]]] = {}
+            for p in pv_rows:
+                uid = int(p["user_id"])
+                pv_by_user.setdefault(uid, {})[str(p["page"])] = {
+                    "visits": int(p["visits"]),
+                    "sec": round(float(p["total_sec"] or 0.0), 1),
+                }
+
+            audit_rows = self._fetchall(
+                conn,
+                """
+                SELECT user_id, event_type, COUNT(*) AS cnt
+                FROM audit_events
+                WHERE created_at >= ? AND user_id IS NOT NULL
+                GROUP BY user_id, event_type
+                """,
+                (cutoff,),
+            )
+            audit_by_user: dict[int, dict[str, int]] = {}
+            for a in audit_rows:
+                audit_by_user.setdefault(int(a["user_id"]), {})[str(a["event_type"])] = int(a["cnt"])
+
+            # Latest current page for online sessions
+            active_page_by_sid: dict[str, str] = {}
+            for s in sess_rows:
+                if s["status"] == "ACTIVE":
+                    lpv = self._fetchone(
+                        conn, "SELECT page FROM page_visits WHERE sid = ? ORDER BY id DESC LIMIT 1", (s["sid"],)
+                    )
+                    if lpv:
+                        active_page_by_sid[s["sid"]] = str(lpv["page"])
+
+            out: list[dict[str, Any]] = []
+            q = (search or "").strip().lower()
+            for u in users:
+                uid = int(u["id"])
+                custs = all_cust_map.get(uid, [])
+                if customer_id is not None and not any(c["id"] == int(customer_id) for c in custs):
+                    continue
+
+                u_sess = sess_by_user.get(uid, [])
+                active_s = next((s for s in u_sess if s["status"] == "ACTIVE"), None)
+                last_s = u_sess[0] if u_sess else None
+
+                pages_map = pv_by_user.get(uid, {})
+                total_sec = round(sum(v["sec"] for v in pages_map.values()), 1)
+                total_visits = sum(v["visits"] for v in pages_map.values())
+                top_page = None
+                top_page_pct = 0
+                if pages_map and total_sec > 0:
+                    tp = max(pages_map.items(), key=lambda kv: kv[1]["sec"])
+                    top_page = tp[0]
+                    top_page_pct = round((tp[1]["sec"] / total_sec) * 100)
+
+                aud = audit_by_user.get(uid, {})
+                lic_kicks = aud.get("LICENSE_CONFLICT_EVICTED", 0)
+                geo_den = aud.get("GEO_DENIED", 0)
+
+                if status == "ONLINE" and not active_s:
+                    continue
+                if status == "ACTIVE" and not u_sess:
+                    continue
+                if status == "ALERTS" and (lic_kicks + geo_den) == 0:
+                    continue
+
+                last_loc = (last_s.get("location_label") or "") if last_s else ""
+                if q:
+                    hay = f"{u['full_name']} {u['phone']} {last_loc} {' '.join(c['name'] + ' ' + c['code'] for c in custs)}".lower()
+                    if q not in hay:
+                        continue
+
+                out.append({
+                    "userId": uid,
+                    "fullName": u["full_name"],
+                    "phone": u["phone"],
+                    "role": u["role"],
+                    "isActive": bool(u["is_active"]),
+                    "customers": custs,
+                    "online": bool(active_s),
+                    "currentPage": active_page_by_sid.get(active_s["sid"], "overview") if active_s else None,
+                    "currentCustomer": active_s.get("customer_name") if active_s else None,
+                    "lastLoginAt": float(last_s["login_at"]) if last_s else 0.0,
+                    "lastLoginAtIst": _fmt_ist(last_s["login_at"]) if last_s else None,
+                    "lastSeenAtIst": _fmt_ist(last_s["last_seen_at"]) if last_s else None,
+                    "lastLocation": last_loc,
+                    "lastLat": last_s.get("lat") if last_s else None,
+                    "lastLon": last_s.get("lon") if last_s else None,
+                    "lastIp": last_s.get("ip_address") if last_s else "",
+                    "lastDevice": parse_user_agent(last_s.get("user_agent")) if last_s else "",
+                    "totalLogins": len(u_sess),
+                    "totalTimeSec": total_sec,
+                    "totalVisits": total_visits,
+                    "pageBreakdown": {k: v["sec"] for k, v in pages_map.items()},
+                    "topPage": top_page,
+                    "topPagePct": top_page_pct,
+                    "licenseConflicts": lic_kicks,
+                    "geoDenials": geo_den,
+                })
+            return out
+
+    def get_user_activity_detail(self, user_id: int, *, days: int = 30) -> dict[str, Any] | None:
+        now = _now_ts()
+        cutoff = (now - days * 86400.0) if days and days > 0 else 0.0
+        with self._conn() as conn:
+            u = self._fetchone(conn, "SELECT * FROM users WHERE id = ?", (int(user_id),))
+            if not u:
+                return None
+            custs = self._assigned_customers_tx(conn, int(user_id))
+
+            sess_rows = self._fetchall(
+                conn,
+                """
+                SELECT s.*, c.name AS customer_name, c.code AS customer_code
+                FROM sessions s
+                LEFT JOIN customers c ON c.id = s.customer_id
+                WHERE s.user_id = ? AND s.login_at >= ?
+                ORDER BY s.login_at DESC
+                LIMIT 100
+                """,
+                (int(user_id), cutoff),
+            )
+            pv_rows = self._fetchall(
+                conn,
+                """
+                SELECT pv.*, c.name AS customer_name
+                FROM page_visits pv
+                LEFT JOIN customers c ON c.id = pv.customer_id
+                WHERE pv.user_id = ? AND pv.entered_at >= ?
+                ORDER BY pv.entered_at ASC
+                """,
+                (int(user_id), cutoff),
+            )
+            aud_rows = self._fetchall(
+                conn,
+                """
+                SELECT * FROM audit_events
+                WHERE user_id = ? AND created_at >= ?
+                ORDER BY created_at DESC
+                LIMIT 150
+                """,
+                (int(user_id), cutoff),
+            )
+
+            # Group page visits by session & aggregate by page
+            pv_by_sid: dict[str, list[dict[str, Any]]] = {}
+            page_agg: dict[str, dict[str, Any]] = {}
+            total_time_sec = 0.0
+            for pv in pv_rows:
+                dur = round(float(pv.get("duration_sec") or 0.0), 1)
+                total_time_sec += dur
+                pg = str(pv["page"])
+                pa = page_agg.setdefault(pg, {"page": pg, "visits": 0, "totalSec": 0.0})
+                pa["visits"] += 1
+                pa["totalSec"] = round(pa["totalSec"] + dur, 1)
+                pv_by_sid.setdefault(pv["sid"], []).append({
+                    "page": pg,
+                    "context": pv.get("context") or "",
+                    "enteredAtIst": _fmt_ist(pv["entered_at"]),
+                    "exitedAtIst": _fmt_ist(pv.get("exited_at")),
+                    "durationSec": dur,
+                    "isLive": pv.get("exited_at") is None,
+                })
+
+            by_page = sorted(page_agg.values(), key=lambda x: x["totalSec"], reverse=True)
+            for p in by_page:
+                p["sharePct"] = round((p["totalSec"] / max(total_time_sec, 1.0)) * 100.0, 1)
+                p["avgSec"] = round(p["totalSec"] / max(1, p["visits"]), 1)
+
+            # Distinct login locations summary
+            loc_agg: dict[str, dict[str, Any]] = {}
+            sessions_out = []
+            for s in sess_rows:
+                end_ts = float(s["ended_at"]) if s.get("ended_at") else now
+                dur_s = round(max(0.0, end_ts - float(s["login_at"])), 1)
+                loc_lbl = (s.get("location_label") or "").strip()
+                lat, lon = s.get("lat"), s.get("lon")
+                if lat is not None and lon is not None:
+                    lkey = loc_lbl.lower() if loc_lbl else geo_grid_key(lat, lon)
+                    la = loc_agg.setdefault(lkey, {
+                        "locationLabel": loc_lbl or f"{lat:.4f}, {lon:.4f}",
+                        "lat": lat,
+                        "lon": lon,
+                        "count": 0,
+                        "lastSeenAtIst": _fmt_ist(s["login_at"]),
+                        "devices": set(),
+                    })
+                    la["count"] += 1
+                    la["devices"].add(parse_user_agent(s.get("user_agent")))
+
+                sessions_out.append({
+                    "sid": s["sid"],
+                    "status": s["status"],
+                    "revokeReason": s.get("revoke_reason") or "",
+                    "customerName": s.get("customer_name") or "—",
+                    "customerCode": s.get("customer_code") or "—",
+                    "loginAtIst": _fmt_ist(s["login_at"]),
+                    "lastSeenAtIst": _fmt_ist(s["last_seen_at"]),
+                    "endedAtIst": _fmt_ist(s.get("ended_at")),
+                    "durationSec": dur_s,
+                    "ipAddress": s.get("ip_address") or "",
+                    "device": parse_user_agent(s.get("user_agent")),
+                    "lat": lat,
+                    "lon": lon,
+                    "accuracyM": s.get("accuracy_m"),
+                    "locationLabel": loc_lbl,
+                    "pageTrail": pv_by_sid.get(s["sid"], []),
+                })
+
+            locations_out = sorted(
+                [
+                    {
+                        "locationLabel": v["locationLabel"],
+                        "lat": v["lat"],
+                        "lon": v["lon"],
+                        "loginCount": v["count"],
+                        "lastSeenAtIst": v["lastSeenAtIst"],
+                        "devices": sorted(v["devices"]),
+                    }
+                    for v in loc_agg.values()
+                ],
+                key=lambda x: x["loginCount"],
+                reverse=True,
+            )
+
+            audits_out = []
+            for a in aud_rows:
+                try:
+                    meta = json.loads(a.get("meta_json") or "{}")
+                except Exception:
+                    meta = {}
+                audits_out.append({
+                    "id": int(a["id"]),
+                    "eventType": a["event_type"],
+                    "customerName": a.get("customer_name") or "",
+                    "ipAddress": a.get("ip_address") or "",
+                    "device": parse_user_agent(a.get("user_agent")),
+                    "lat": a.get("lat"),
+                    "lon": a.get("lon"),
+                    "accuracyM": a.get("accuracy_m"),
+                    "locationLabel": a.get("location_label") or "",
+                    "meta": meta,
+                    "createdAtIst": _fmt_ist(a["created_at"]),
+                })
+
+            active_s = next((s for s in sessions_out if s["status"] == "ACTIVE"), None)
+            return {
+                "user": {
+                    "id": int(u["id"]),
+                    "fullName": u["full_name"],
+                    "phone": u["phone"],
+                    "role": u["role"],
+                    "isActive": bool(u["is_active"]),
+                    "customers": custs,
+                    "online": bool(active_s),
+                    "activeSession": active_s,
+                },
+                "kpis": {
+                    "totalSessions": len(sessions_out),
+                    "totalTimeSec": round(total_time_sec, 1),
+                    "avgSessionSec": round(total_time_sec / max(1, len(sessions_out)), 1),
+                    "totalPageVisits": len(pv_rows),
+                    "uniqueLocations": len(locations_out),
+                    "licenseConflicts": sum(1 for a in audits_out if a["eventType"] == "LICENSE_CONFLICT_EVICTED"),
+                    "geoDenials": sum(1 for a in audits_out if a["eventType"] == "GEO_DENIED"),
+                },
+                "byPage": by_page,
+                "locations": locations_out,
+                "sessions": sessions_out,
+                "auditEvents": audits_out,
             }

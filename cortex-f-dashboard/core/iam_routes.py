@@ -1,6 +1,7 @@
 """FastAPI APIRouter for Cortex-F Super Admin, Customer Management, Phone Auth, License Control & Activity Tracking."""
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import time
@@ -12,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from app.cognecto_client import CognectoClient, decode_jwt_payload
 from core.auth import AuthContext, extract_bearer_token, get_iam_db, require_auth, require_super_admin
 from core.crypto import normalize_phone, sign_app_jwt, verify_app_jwt
+from core.geocoder import reverse_geocode_coords
 from core.schemas import (
     CustomerCreateRequest,
     CustomerUpdateRequest,
@@ -85,6 +87,14 @@ def build_iam_router(beta_client: CognectoClient) -> APIRouter:
         b_claims = decode_jwt_payload(beta_jwt) or {}
         beta_exp = float(b_claims.get("exp") or (time.time() + 43200))
 
+        # Resolve human-readable place name (cached by ~110m grid in DB so repeat logins take 0ms)
+        loc_label = ""
+        if geo.get("lat") is not None and geo.get("lon") is not None:
+            try:
+                loc_label, _ = await reverse_geocode_coords(float(geo["lat"]), float(geo["lon"]), db=db)
+            except Exception:
+                loc_label = ""
+
         # Atomically create session and EVICT any prior active session (Single-User License Policy!)
         sid, evicted_cnt = db.create_session_evicting_prior(
             user_id=user["id"],
@@ -99,6 +109,7 @@ def build_iam_router(beta_client: CognectoClient) -> APIRouter:
             lat=geo.get("lat"),
             lon=geo.get("lon"),
             accuracy_m=geo.get("accuracyM"),
+            location_label=loc_label,
             evict_prior=True,
         )
 
@@ -595,10 +606,60 @@ def build_iam_router(beta_client: CognectoClient) -> APIRouter:
         revoked = get_iam_db().force_logout_user(user_id, admin_name=auth.phone)
         return {"ok": True, "revokedSessions": revoked}
 
-    # --- Activity, Live Sessions & Dwell Analytics ---
+    # --- Activity, Live Sessions, 20+ User History & Dwell Analytics ---
+    async def _backfill_missing_geos(db) -> None:
+        try:
+            missing = db.get_missing_location_coords(limit=10)
+            if not missing:
+                return
+            resolved = await asyncio.gather(
+                *[reverse_geocode_coords(lat, lon, db=db) for lat, lon in missing],
+                return_exceptions=True,
+            )
+            for (lat, lon), res in zip(missing, resolved):
+                if isinstance(res, tuple) and res[0]:
+                    db.backfill_location_label(lat, lon, res[0])
+        except Exception:
+            pass
+
     @router.get("/api/cortex/admin/activity/sessions")
     async def admin_active_sessions(auth: AuthContext = Depends(require_super_admin)):
-        return {"sessions": get_iam_db().get_active_sessions()}
+        db = get_iam_db()
+        await _backfill_missing_geos(db)
+        return {"sessions": db.get_active_sessions()}
+
+    @router.get("/api/cortex/admin/activity/users-summary")
+    async def admin_users_activity_summary(
+        days: int = Query(default=30, ge=0, le=365),
+        customerId: Optional[int] = Query(default=None),
+        status: str = Query(default="ALL"),
+        search: Optional[str] = Query(default=None),
+        auth: AuthContext = Depends(require_super_admin),
+    ):
+        db = get_iam_db()
+        await _backfill_missing_geos(db)
+        return {
+            "days": days,
+            "users": db.get_users_activity_summary(
+                days=days,
+                customer_id=customerId,
+                status=status,
+                search=search,
+            ),
+        }
+
+    @router.get("/api/cortex/admin/activity/user-detail/{user_id}")
+    async def admin_user_activity_detail(
+        user_id: int,
+        days: int = Query(default=30, ge=0, le=365),
+        auth: AuthContext = Depends(require_super_admin),
+    ):
+        db = get_iam_db()
+        await _backfill_missing_geos(db)
+        detail = db.get_user_activity_detail(user_id, days=days)
+        if not detail:
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"days": days, **detail}
 
     @router.get("/api/cortex/admin/activity/audit-log")
     async def admin_audit_log(
@@ -609,8 +670,10 @@ def build_iam_router(beta_client: CognectoClient) -> APIRouter:
         search: Optional[str] = Query(default=None),
         auth: AuthContext = Depends(require_super_admin),
     ):
+        db = get_iam_db()
+        await _backfill_missing_geos(db)
         return {
-            "events": get_iam_db().get_audit_events(
+            "events": db.get_audit_events(
                 limit=limit,
                 user_id=userId,
                 customer_id=customerId,
@@ -626,7 +689,9 @@ def build_iam_router(beta_client: CognectoClient) -> APIRouter:
         limit: int = Query(default=200, ge=1, le=500),
         auth: AuthContext = Depends(require_super_admin),
     ):
-        return get_iam_db().get_page_dwell_analytics(
+        db = get_iam_db()
+        await _backfill_missing_geos(db)
+        return db.get_page_dwell_analytics(
             user_id=userId,
             customer_id=customerId,
             limit_visits=limit,
@@ -634,30 +699,48 @@ def build_iam_router(beta_client: CognectoClient) -> APIRouter:
 
     @router.get("/api/cortex/admin/activity/export-csv")
     async def admin_export_activity_csv(
-        kind: str = Query(default="audit", pattern="^(audit|dwell)$"),
+        kind: str = Query(default="audit", pattern="^(audit|dwell|user)$"),
+        userId: Optional[int] = Query(default=None),
+        days: int = Query(default=30, ge=0, le=365),
         auth: AuthContext = Depends(require_super_admin),
     ):
         db = get_iam_db()
         buf = io.StringIO()
         w = csv.writer(buf)
-        if kind == "dwell":
+        if kind == "user" and userId is not None:
+            detail = db.get_user_activity_detail(userId, days=days)
+            if not detail:
+                raise HTTPException(status_code=404, detail="User not found")
+            u = detail["user"]
+            w.writerow(["User", "Phone", "Session Login IST", "Session End IST", "Status", "Customer", "Location", "Lat", "Lon", "Device", "IP", "Page", "Context", "Page Entered IST", "Page Stayed (s)"])
+            for s in detail["sessions"]:
+                trails = s["pageTrail"] or [{"page": "—", "context": "", "enteredAtIst": s["loginAtIst"], "durationSec": s["durationSec"]}]
+                for pv in trails:
+                    w.writerow([
+                        u["fullName"], u["phone"], s["loginAtIst"], s["endedAtIst"] or "ACTIVE",
+                        s["revokeReason"] or s["status"], s["customerName"], s["locationLabel"],
+                        s["lat"] if s["lat"] is not None else "", s["lon"] if s["lon"] is not None else "",
+                        s["device"], s["ipAddress"], pv["page"], pv["context"], pv["enteredAtIst"], pv["durationSec"],
+                    ])
+            fname = f"cortex_f_user_{u['phone']}_history.csv"
+        elif kind == "dwell":
             data = db.get_page_dwell_analytics(limit_visits=500)
-            w.writerow(["Entered IST", "Exited IST", "Duration (s)", "User", "Phone", "Customer", "Page", "Context", "Lat", "Lon", "IP"])
+            w.writerow(["Entered IST", "Exited IST", "Duration (s)", "User", "Phone", "Customer", "Page", "Context", "Location", "Lat", "Lon", "Device", "IP"])
             for v in data["recentVisits"]:
                 w.writerow([
                     v["enteredAtIst"], v["exitedAtIst"] or "ACTIVE", v["durationSec"],
-                    v["fullName"], v["phone"], v["customerName"], v["page"], v["context"],
-                    v["lat"] if v["lat"] is not None else "", v["lon"] if v["lon"] is not None else "", v["ipAddress"],
+                    v["fullName"], v["phone"], v["customerName"], v["page"], v["context"], v["locationLabel"],
+                    v["lat"] if v["lat"] is not None else "", v["lon"] if v["lon"] is not None else "", v["device"], v["ipAddress"],
                 ])
             fname = "cortex_f_page_dwell_activity.csv"
         else:
             events = db.get_audit_events(limit=1000)
-            w.writerow(["Timestamp IST", "Event", "User", "Phone", "Customer", "IP", "Lat", "Lon", "Accuracy (m)", "Session ID", "Meta"])
+            w.writerow(["Timestamp IST", "Event", "User", "Phone", "Customer", "Location", "Lat", "Lon", "Accuracy (m)", "Device", "IP", "Session ID", "Meta"])
             for e in events:
                 w.writerow([
-                    e["createdAtIst"], e["eventType"], e["fullName"], e["phone"], e["customerName"],
-                    e["ipAddress"], e["lat"] if e["lat"] is not None else "", e["lon"] if e["lon"] is not None else "",
-                    e["accuracyM"] if e["accuracyM"] is not None else "", e["sid"], e["meta"],
+                    e["createdAtIst"], e["eventType"], e["fullName"], e["phone"], e["customerName"], e["locationLabel"],
+                    e["lat"] if e["lat"] is not None else "", e["lon"] if e["lon"] is not None else "",
+                    e["accuracyM"] if e["accuracyM"] is not None else "", e["device"], e["ipAddress"], e["sid"], e["meta"],
                 ])
             fname = "cortex_f_security_audit_log.csv"
 

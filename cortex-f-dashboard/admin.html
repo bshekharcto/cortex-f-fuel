@@ -219,6 +219,73 @@
     .subtab.active { background: var(--cx-primary-soft); color: var(--cx-primary); border-color: rgba(91,92,246,0.35); }
     .dwell-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
     @media (max-width: 960px) { .dwell-grid { grid-template-columns: 1fr; } }
+
+    /* 20+ User Activity Master-Detail Workspace */
+    .act-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
+      padding: 10px 14px; border-radius: 11px;
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+    }
+    .act-pill-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+    .act-pill {
+      padding: 5px 10px; border-radius: 7px; border: 1px solid var(--cx-border);
+      background: var(--cx-surface-soft); color: var(--cx-text-muted);
+      font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .act-pill.active { background: var(--cx-primary-soft); color: var(--cx-primary); border-color: rgba(91,92,246,0.35); }
+
+    .act-master-detail {
+      display: grid; grid-template-columns: 335px minmax(0, 1fr); gap: 14px; align-items: start;
+    }
+    @media (max-width: 1080px) { .act-master-detail { grid-template-columns: 1fr; } }
+    .act-rail {
+      position: sticky; top: 70px;
+      background: var(--cx-surface); border: 1px solid var(--cx-border);
+      border-radius: 12px; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px;
+      max-height: calc(100vh - 96px); overflow: hidden;
+    }
+    .act-user-list {
+      display: flex; flex-direction: column; gap: 4px;
+      overflow-y: auto; padding-right: 2px; flex: 1; min-height: 200px;
+    }
+    .act-user-row {
+      width: 100%; text-align: left; font-family: inherit; color: inherit;
+      background: transparent; border: 1px solid var(--cx-border);
+      border-left: 2.5px solid transparent; border-radius: 9px;
+      padding: 8px 10px; cursor: pointer;
+      display: flex; flex-direction: column; gap: 4px;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .act-user-row:hover { background: var(--cx-surface-soft); border-color: var(--cx-border-strong); }
+    .act-user-row.active { background: var(--cx-surface-soft); border-color: var(--cx-border-strong); border-left-color: var(--cx-primary); }
+    .act-u-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .act-u-name { font-size: 12.5px; font-weight: 600; color: var(--cx-text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+    .act-u-time { font-size: 11.5px; font-weight: 700; color: var(--cx-text-strong); flex-shrink: 0; }
+    .act-u-sub { font-size: 11px; color: var(--cx-text-muted); display: flex; justify-content: space-between; gap: 6px; }
+    .act-u-loc { font-size: 10.5px; color: var(--cx-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .act-stack-bar { height: 5px; width: 100%; border-radius: 99px; background: var(--cx-border); overflow: hidden; display: flex; }
+    .act-detail { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .act-stat-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 1200px) { .act-stat-5 { grid-template-columns: repeat(3, 1fr); } }
+    .act-stat { background: var(--cx-surface); border: 1px solid var(--cx-border); border-radius: 10px; padding: 10px 12px; }
+    .act-stat .k { font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-muted); }
+    .act-stat .v { font-size: 16px; font-weight: 700; color: var(--cx-text-strong); margin-top: 2px; }
+    .act-stat .s { font-size: 10.5px; color: var(--cx-text-muted); margin-top: 1px; }
+    .page-bar-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--cx-border); }
+    .page-bar-row:last-child { border-bottom: none; }
+    .page-bar-track { height: 7px; border-radius: 99px; background: var(--cx-border); overflow: hidden; }
+    .page-bar-fill { height: 100%; border-radius: 99px; }
+    .loc-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--cx-border); }
+    .loc-item:last-child { border-bottom: none; }
+    .sess-card { border: 1px solid var(--cx-border); border-radius: 10px; padding: 11px 13px; background: var(--cx-surface-soft); margin-bottom: 8px; }
+    .sess-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sess-trail { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--cx-border); }
+    .trail-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: var(--cx-surface); border: 1px solid var(--cx-border); font-size: 11px; }
+    .trail-arrow { color: var(--cx-text-faint); font-size: 11px; }
+    .place-main { font-weight: 600; color: var(--cx-text-strong); font-size: 12px; }
+    .place-sub { font-size: 10.5px; color: var(--cx-text-muted); margin-top: 1px; }
   </style>
 </head>
 <body>
@@ -360,8 +427,8 @@
                     <th>User &amp; Phone</th>
                     <th>Customer</th>
                     <th>Current Page</th>
-                    <th>Verified GPS Location</th>
-                    <th>IP Address</th>
+                    <th>Parsed Location &amp; GPS</th>
+                    <th>Device &amp; IP</th>
                     <th>Login (IST) / Duration</th>
                     <th style="text-align:right">Control</th>
                   </tr>
@@ -372,25 +439,79 @@
           </div>
         </section>
 
-        <!-- TAB 4: USER ACTIVITY, DWELL & AUDIT LOG -->
+        <!-- TAB 4: USER ACTIVITY, 20+ USER HISTORY & AUDIT LOG -->
         <section class="tab-pane" id="tab-activity">
-          <div class="card">
-            <div class="card-hdr">
+          <!-- Top Governance Filter Bar -->
+          <div class="act-toolbar">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <div class="subtabs">
-                <button class="subtab active" id="st-dwell" onclick="switchActivitySubtab('dwell')">Page Navigation &amp; Dwell Time</button>
-                <button class="subtab" id="st-audit" onclick="switchActivitySubtab('audit')">Security &amp; License Audit Log</button>
+                <button class="subtab active" id="st-users" onclick="switchActivitySubtab('users')">By User (History &amp; Time)</button>
+                <button class="subtab" id="st-dwell" onclick="switchActivitySubtab('dwell')">Fleet Page Summary</button>
+                <button class="subtab" id="st-audit" onclick="switchActivitySubtab('audit')">Security &amp; License Audit</button>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-sm" onclick="exportActivityCsv('dwell')"><i data-lucide="download" style="width:13px;height:13px"></i> Dwell CSV</button>
-                <button class="btn btn-sm" onclick="exportActivityCsv('audit')"><i data-lucide="download" style="width:13px;height:13px"></i> Audit CSV</button>
+              <div class="act-pill-group" id="act-days-pills">
+                <button class="act-pill" data-d="1" onclick="setActivityDays(1, this)">24H</button>
+                <button class="act-pill" data-d="7" onclick="setActivityDays(7, this)">7D</button>
+                <button class="act-pill active" data-d="30" onclick="setActivityDays(30, this)">30D</button>
+                <button class="act-pill" data-d="0" onclick="setActivityDays(0, this)">All</button>
+              </div>
+              <select class="select" id="act-cust-filter" onchange="reloadActivityView()" style="height:30px;font-size:12px">
+                <option value="">All Customers</option>
+              </select>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm" onclick="exportActivityCsv('dwell')"><i data-lucide="download" style="width:13px;height:13px"></i> All Dwell CSV</button>
+              <button class="btn btn-sm" onclick="exportActivityCsv('audit')"><i data-lucide="download" style="width:13px;height:13px"></i> Audit CSV</button>
+            </div>
+          </div>
+
+          <!-- Subtab 1 (Default): 20+ User Master-Detail History Workspace -->
+          <div id="act-pane-users">
+            <div class="act-master-detail">
+              <aside class="act-rail">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <div>
+                    <div style="font-size:13px;font-weight:700;color:var(--cx-text-strong)">Users Directory (<span id="act-user-cnt">0</span>)</div>
+                    <div style="font-size:10.5px;color:var(--cx-text-muted)">Click any user to inspect full history</div>
+                  </div>
+                  <select class="select" id="act-user-sort" onchange="renderActivityUserRail()" style="height:26px;font-size:11px;padding:0 6px">
+                    <option value="time">Most Time</option>
+                    <option value="recent">Recent Login</option>
+                    <option value="online">Online First</option>
+                    <option value="name">Name A–Z</option>
+                  </select>
+                </div>
+                <input class="input" id="act-user-search" placeholder="Search name, phone, city, client..." oninput="renderActivityUserRail()" style="height:31px;font-size:12px" />
+                <div class="act-pill-group">
+                  <button class="act-pill active" onclick="setActStatusFilter('ALL', this)">All</button>
+                  <button class="act-pill" onclick="setActStatusFilter('ONLINE', this)">Online</button>
+                  <button class="act-pill" onclick="setActStatusFilter('ACTIVE', this)">Active</button>
+                  <button class="act-pill" onclick="setActStatusFilter('ALERTS', this)">Alerts</button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--cx-text-muted);padding:2px 0">
+                  <span><span class="dot" style="background:#5B5CF6"></span> Dashboard</span>
+                  <span><span class="dot" style="background:#3B82F6"></span> Command</span>
+                  <span><span class="dot" style="background:#C2413B"></span> Drains</span>
+                  <span><span class="dot" style="background:#10B981"></span> Map</span>
+                  <span><span class="dot" style="background:#64748B"></span> TV</span>
+                </div>
+                <div class="act-user-list" id="act-user-list"></div>
+              </aside>
+
+              <div class="act-detail" id="act-user-detail">
+                <div class="card" style="padding:36px;text-align:center;color:var(--cx-text-muted)">
+                  Select any user on the left to inspect where they logged in from, which pages they visited, and how long they stayed.
+                </div>
               </div>
             </div>
+          </div>
 
-            <!-- Subtab A: Dwell Analytics -->
-            <div id="act-pane-dwell">
+          <!-- Subtab 2: Fleet-Wide Page Summary -->
+          <div id="act-pane-dwell" style="display:none">
+            <div class="card">
               <div class="dwell-grid">
                 <div>
-                  <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Time Spent by Page</div>
+                  <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Fleet Time Spent by Page</div>
                   <div class="table-wrap">
                     <table>
                       <thead><tr><th>Page</th><th>Visits</th><th>Unique Users</th><th>Total Time</th></tr></thead>
@@ -399,7 +520,7 @@
                   </div>
                 </div>
                 <div>
-                  <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Engagement by User</div>
+                  <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Top Engaged Users</div>
                   <div class="table-wrap">
                     <table>
                       <thead><tr><th>User &amp; Phone</th><th>Page Views</th><th>Total Time</th><th>Last Visit (IST)</th></tr></thead>
@@ -408,7 +529,7 @@
                   </div>
                 </div>
               </div>
-              <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Detailed Page Visit Timeline</div>
+              <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Recent Page Visits Across All Users</div>
               <div class="table-wrap" style="max-height:420px;overflow-y:auto">
                 <table>
                   <thead>
@@ -418,17 +539,19 @@
                       <th>Customer</th>
                       <th>Page &amp; Context</th>
                       <th>Stayed</th>
-                      <th>GPS Location</th>
-                      <th>IP</th>
+                      <th>Parsed Location &amp; GPS</th>
+                      <th>Device &amp; IP</th>
                     </tr>
                   </thead>
                   <tbody id="dwell-visits-tbody"></tbody>
                 </table>
               </div>
             </div>
+          </div>
 
-            <!-- Subtab B: Security & License Audit Log -->
-            <div id="act-pane-audit" style="display:none">
+          <!-- Subtab 3: Security & License Audit Log -->
+          <div id="act-pane-audit" style="display:none">
+            <div class="card">
               <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
                 <select class="select" id="audit-type-filter" onchange="loadAuditLog()">
                   <option value="ALL">All Event Types</option>
@@ -441,7 +564,7 @@
                 </select>
                 <input class="input" id="audit-search" placeholder="Search phone, name, customer..." oninput="loadAuditLog()" style="min-width:240px" />
               </div>
-              <div class="table-wrap" style="max-height:480px;overflow-y:auto">
+              <div class="table-wrap" style="max-height:500px;overflow-y:auto">
                 <table>
                   <thead>
                     <tr>
@@ -449,8 +572,8 @@
                       <th>Event</th>
                       <th>User &amp; Phone</th>
                       <th>Customer</th>
-                      <th>GPS Location</th>
-                      <th>IP Address</th>
+                      <th>Parsed Location &amp; GPS</th>
+                      <th>Device &amp; IP</th>
                       <th>Details</th>
                     </tr>
                   </thead>
@@ -525,6 +648,22 @@
     let CUSTOMERS = [];
     let USERS = [];
     let currentTab = "customers";
+    let actSubtab = "users";
+    let actDays = 30;
+    let actStatusFilter = "ALL";
+    let actUsersSummary = [];
+    let selectedActUserId = null;
+
+    const PAGE_META = {
+      overview: { label: "Dashboard", color: "#5B5CF6" },
+      command: { label: "Command Center", color: "#3B82F6" },
+      drains: { label: "Drain Forensics", color: "#C2413B" },
+      map: { label: "Fleet Map & Trips", color: "#10B981" },
+      tv: { label: "TV Shift Monitor", color: "#64748B" },
+    };
+
+    function pageLabel(p) { return (PAGE_META[p] && PAGE_META[p].label) || p || "—"; }
+    function pageColor(p) { return (PAGE_META[p] && PAGE_META[p].color) || "#94A3B8"; }
 
     function esc(s) {
       return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -538,10 +677,20 @@
       return `${Math.floor(m / 60)}h ${m % 60}m`;
     }
 
+    function renderPlace(locationLabel, lat, lon, acc) {
+      if (lat == null || lon == null) {
+        return locationLabel ? `<div class="place-main">${esc(locationLabel)}</div>` : `<span style="color:var(--cx-text-faint)">No GPS</span>`;
+      }
+      const accTxt = acc != null ? ` ±${Math.round(acc)}m` : "";
+      const coords = `<a class="link mono" style="font-size:10.5px" href="https://maps.google.com/?q=${lat},${lon}" target="_blank" rel="noopener">${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}${accTxt} ↗</a>`;
+      if (locationLabel && !/^\d+\.\d+,\s*\d+\.\d+$/.test(locationLabel)) {
+        return `<div class="place-main">${esc(locationLabel)}</div><div class="place-sub">${coords}</div>`;
+      }
+      return `<div class="place-sub">${coords}</div>`;
+    }
+
     function gpsLink(lat, lon, acc) {
-      if (lat == null || lon == null) return `<span style="color:var(--cx-text-faint)">—</span>`;
-      const accTxt = acc != null ? ` (±${Math.round(acc)}m)` : "";
-      return `<a class="link mono" style="font-size:11px" href="https://maps.google.com/?q=${lat},${lon}" target="_blank" rel="noopener">${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}${accTxt} ↗</a>`;
+      return renderPlace("", lat, lon, acc);
     }
 
     function toast(msg, tone = "info") {
@@ -586,16 +735,49 @@
       };
       document.getElementById("top-tab-title").textContent = titles[tab] || "Admin";
       if (tab === "sessions") loadSessions();
-      if (tab === "activity") { loadDwell(); loadAuditLog(); }
+      if (tab === "activity") reloadActivityView();
     }
 
     function switchActivitySubtab(sub) {
+      actSubtab = sub;
+      document.getElementById("st-users").classList.toggle("active", sub === "users");
       document.getElementById("st-dwell").classList.toggle("active", sub === "dwell");
       document.getElementById("st-audit").classList.toggle("active", sub === "audit");
+      document.getElementById("act-pane-users").style.display = sub === "users" ? "block" : "none";
       document.getElementById("act-pane-dwell").style.display = sub === "dwell" ? "block" : "none";
       document.getElementById("act-pane-audit").style.display = sub === "audit" ? "block" : "none";
-      if (sub === "dwell") loadDwell();
+      reloadActivityView();
+    }
+
+    function setActivityDays(d, btn) {
+      actDays = d;
+      if (btn) {
+        btn.parentElement.querySelectorAll(".act-pill").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+      }
+      reloadActivityView();
+    }
+
+    function setActStatusFilter(st, btn) {
+      actStatusFilter = st;
+      if (btn) {
+        btn.parentElement.querySelectorAll(".act-pill").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+      }
+      loadActivityUsersSummary();
+    }
+
+    function reloadActivityView() {
+      if (actSubtab === "users") loadActivityUsersSummary();
+      else if (actSubtab === "dwell") loadDwell();
       else loadAuditLog();
+    }
+
+    function openUserHistory(userId) {
+      selectedActUserId = userId;
+      actSubtab = "users";
+      switchAdminTab("activity");
+      switchActivitySubtab("users");
     }
 
     async function loadOverview() {
@@ -621,6 +803,12 @@
     async function loadCustomers() {
       const d = await api("/api/cortex/admin/customers");
       CUSTOMERS = d.customers || [];
+      const cf = document.getElementById("act-cust-filter");
+      if (cf) {
+        const prev = cf.value;
+        cf.innerHTML = `<option value="">All Customers</option>` + CUSTOMERS.map((c) => `<option value="${c.id}">${esc(c.name)} (${esc(c.code)})</option>`).join("");
+        cf.value = prev;
+      }
       const tb = document.getElementById("customers-tbody");
       if (!CUSTOMERS.length) {
         tb.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--cx-text-muted)">No customers yet. Click <strong>Add Customer</strong> to add WCL, Fortune Stones, or any Beta account.</td></tr>`;
@@ -668,6 +856,7 @@
             <td>${sessTxt}</td>
             <td><span class="badge ${u.isActive ? "ok" : "err"}">${u.isActive ? "Active" : "Disabled"}</span></td>
             <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-sm" onclick="openUserHistory(${u.id})">History</button>
               <button class="btn btn-sm" onclick="openUserModal(${u.id})">Edit</button>
               <button class="btn btn-sm" onclick="resetUserPin(${u.id}, '${esc(u.phone)}')">Reset PIN</button>
               ${u.online ? `<button class="btn btn-sm btn-danger" onclick="forceLogoutUser(${u.id}, '${esc(u.fullName)}')">Force Logout</button>` : ""}
@@ -690,35 +879,263 @@
         <tr>
           <td><strong>${esc(s.fullName)}</strong><div class="mono" style="font-size:11px;color:var(--cx-text-muted)">${esc(s.phone)}</div></td>
           <td><span class="badge indigo">${esc(s.customerName)}</span></td>
-          <td><span class="badge">${esc(s.currentPage)}</span>${s.currentContext ? `<div style="font-size:10.5px;color:var(--cx-text-muted);margin-top:2px">${esc(s.currentContext)}</div>` : ""}</td>
-          <td>${gpsLink(s.lat, s.lon, s.accuracyM)}</td>
-          <td class="mono" style="font-size:11px">${esc(s.ipAddress)}</td>
+          <td><span class="badge">${esc(pageLabel(s.currentPage))}</span>${s.currentContext ? `<div style="font-size:10.5px;color:var(--cx-text-muted);margin-top:2px">${esc(s.currentContext)}</div>` : ""}</td>
+          <td>${renderPlace(s.locationLabel, s.lat, s.lon, s.accuracyM)}</td>
+          <td><div style="font-weight:500;font-size:11.5px">${esc(s.device || "Web")}</div><div class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(s.ipAddress)}</div></td>
           <td class="mono" style="font-size:11px">${esc(s.loginAtIst)}<div style="color:var(--cx-text-muted)">Active ${fmtDur(s.sessionDurationSec)} · idle ${fmtDur(s.idleSec)}</div></td>
-          <td style="text-align:right"><button class="btn btn-sm btn-danger" onclick="forceLogoutUser(${s.userId}, '${esc(s.fullName)}')">Force Logout</button></td>
+          <td style="text-align:right;white-space:nowrap">
+            <button class="btn btn-sm" onclick="openUserHistory(${s.userId})">History</button>
+            <button class="btn btn-sm btn-danger" onclick="forceLogoutUser(${s.userId}, '${esc(s.fullName)}')">Force Logout</button>
+          </td>
         </tr>
       `).join("");
     }
 
+    async function loadActivityUsersSummary() {
+      const cid = document.getElementById("act-cust-filter")?.value || "";
+      const qs = new URLSearchParams({ days: String(actDays), status: actStatusFilter });
+      if (cid) qs.set("customerId", cid);
+      const d = await api("/api/cortex/admin/activity/users-summary?" + qs.toString());
+      actUsersSummary = d.users || [];
+      renderActivityUserRail();
+      if (selectedActUserId && actUsersSummary.some((u) => u.userId === selectedActUserId)) {
+        await loadUserActivityDetail(selectedActUserId);
+      } else if (actUsersSummary.length) {
+        selectedActUserId = actUsersSummary[0].userId;
+        renderActivityUserRail();
+        await loadUserActivityDetail(selectedActUserId);
+      } else {
+        document.getElementById("act-user-detail").innerHTML = `<div class="card" style="padding:36px;text-align:center;color:var(--cx-text-muted)">No users match this filter.</div>`;
+      }
+    }
+
+    function renderActivityUserRail() {
+      const q = (document.getElementById("act-user-search")?.value || "").trim().toLowerCase();
+      const sortBy = document.getElementById("act-user-sort")?.value || "time";
+      let list = [...actUsersSummary].filter((u) => {
+        if (!q) return true;
+        const hay = `${u.fullName} ${u.phone} ${u.lastLocation} ${(u.customers || []).map((c) => c.name + " " + c.code).join(" ")}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (sortBy === "time") list.sort((a, b) => (b.totalTimeSec - a.totalTimeSec) || (b.lastLoginAt - a.lastLoginAt));
+      else if (sortBy === "recent") list.sort((a, b) => b.lastLoginAt - a.lastLoginAt);
+      else if (sortBy === "online") list.sort((a, b) => (Number(b.online) - Number(a.online)) || (b.totalTimeSec - a.totalTimeSec));
+      else list.sort((a, b) => a.fullName.localeCompare(b.fullName));
+
+      document.getElementById("act-user-cnt").textContent = list.length;
+      const el = document.getElementById("act-user-list");
+      if (!list.length) {
+        el.innerHTML = `<div style="padding:20px;text-align:center;color:var(--cx-text-muted);font-size:12px">No matching users.</div>`;
+        return;
+      }
+      el.innerHTML = list.map((u) => {
+        const act = u.userId === selectedActUserId;
+        const tot = Math.max(1, u.totalTimeSec || 0);
+        const segs = Object.entries(u.pageBreakdown || {})
+          .filter(([, s]) => s > 0)
+          .sort((a, b) => b[1] - a[1])
+          .map(([pg, s]) => `<span style="width:${((s / tot) * 100).toFixed(1)}%;background:${pageColor(pg)}" title="${pageLabel(pg)}: ${fmtDur(s)}"></span>`)
+          .join("");
+        const codes = (u.customers || []).map((c) => c.code).join(", ");
+        const locLine = u.lastLocation || (u.lastLat != null ? `${Number(u.lastLat).toFixed(3)}, ${Number(u.lastLon).toFixed(3)}` : "Never logged in");
+        const alertPill = (u.licenseConflicts + u.geoDenials) > 0 ? `<span style="color:var(--cx-red);font-weight:700">${u.licenseConflicts + u.geoDenials} alert</span>` : "";
+        return `
+          <button class="act-user-row ${act ? "active" : ""}" onclick="selectActivityUser(${u.userId})">
+            <div class="act-u-top">
+              <span class="act-u-name">
+                <span class="dot" style="background:${u.online ? "#10B981" : "#CBD5E1"}"></span>
+                ${esc(u.fullName)}
+              </span>
+              <span class="act-u-time mono">${fmtDur(u.totalTimeSec)}</span>
+            </div>
+            <div class="act-u-sub">
+              <span class="mono">${esc(u.phone)} · ${esc(codes)}</span>
+              <span>${u.totalLogins} login${u.totalLogins === 1 ? "" : "s"} ${alertPill}</span>
+            </div>
+            <div class="act-u-loc">📍 ${esc(locLine)}${u.topPage ? ` · ${pageLabel(u.topPage)} ${u.topPagePct}%` : ""}</div>
+            <div class="act-stack-bar">${segs}</div>
+          </button>`;
+      }).join("");
+    }
+
+    async function selectActivityUser(userId) {
+      selectedActUserId = userId;
+      renderActivityUserRail();
+      await loadUserActivityDetail(userId);
+    }
+
+    async function loadUserActivityDetail(userId) {
+      const pane = document.getElementById("act-user-detail");
+      pane.innerHTML = `<div class="card" style="padding:28px;text-align:center;color:var(--cx-text-muted)">Loading user activity history &amp; resolving locations...</div>`;
+      try {
+        const d = await api(`/api/cortex/admin/activity/user-detail/${userId}?days=${actDays}`);
+        const u = d.user;
+        const k = d.kpis;
+        const custChips = (u.customers || []).map((c) => `<span class="badge indigo mono">${esc(c.code)}</span>`).join(" ");
+        const rangeLbl = actDays === 0 ? "All Time" : `Last ${actDays}D`;
+
+        const pageBarsHtml = (d.byPage || []).length
+          ? d.byPage.map((p) => `
+              <div class="page-bar-row">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+                  <span style="font-weight:600;color:var(--cx-text-strong)"><span class="dot" style="background:${pageColor(p.page)};margin-right:6px"></span>${esc(pageLabel(p.page))}</span>
+                  <span class="mono"><strong>${fmtDur(p.totalSec)}</strong> <span style="color:var(--cx-text-muted)">(${p.sharePct}% · ${p.visits} visit${p.visits === 1 ? "" : "s"} · avg ${fmtDur(p.avgSec)})</span></span>
+                </div>
+                <div class="page-bar-track"><div class="page-bar-fill" style="width:${Math.max(2, p.sharePct)}%;background:${pageColor(p.page)}"></div></div>
+              </div>`).join("")
+          : `<div style="padding:16px;text-align:center;color:var(--cx-text-muted);font-size:12px">No page visits recorded in ${rangeLbl}.</div>`;
+
+        const locsHtml = (d.locations || []).length
+          ? d.locations.map((loc) => `
+              <div class="loc-item">
+                <div style="min-width:0">
+                  <div class="place-main">📍 ${esc(loc.locationLabel)}</div>
+                  <div class="place-sub">
+                    <a class="link mono" href="https://maps.google.com/?q=${loc.lat},${loc.lon}" target="_blank" rel="noopener">${Number(loc.lat).toFixed(4)}, ${Number(loc.lon).toFixed(4)} ↗</a>
+                    · ${esc((loc.devices || []).join(", "))}
+                  </div>
+                </div>
+                <div style="text-align:right;flex-shrink:0">
+                  <div class="mono" style="font-weight:700;font-size:12px">${loc.loginCount} login${loc.loginCount === 1 ? "" : "s"}</div>
+                  <div class="mono" style="font-size:10px;color:var(--cx-text-muted)">${esc((loc.lastSeenAtIst || "").slice(0, 16))}</div>
+                </div>
+              </div>`).join("")
+          : `<div style="padding:16px;text-align:center;color:var(--cx-text-muted);font-size:12px">No GPS login locations in ${rangeLbl}.</div>`;
+
+        const sessionsHtml = (d.sessions || []).length
+          ? d.sessions.map((s) => {
+              const stCls = s.status === "ACTIVE" ? "ok" : s.revokeReason === "LICENSE_CONFLICT" ? "err" : s.status === "REVOKED" ? "warn" : "";
+              const stTxt = s.status === "ACTIVE" ? "Active Now" : s.revokeReason ? `Kicked: ${s.revokeReason}` : "Logged Out";
+              const trailHtml = (s.pageTrail || []).length
+                ? s.pageTrail.map((pv, idx) => `
+                    ${idx > 0 ? `<span class="trail-arrow">→</span>` : ""}
+                    <span class="trail-chip">
+                      <span class="dot" style="background:${pageColor(pv.page)}"></span>
+                      <strong>${esc(pageLabel(pv.page))}</strong>
+                      ${pv.context ? `<span style="color:var(--cx-text-muted)">(${esc(pv.context)})</span>` : ""}
+                      <span class="mono" style="color:var(--cx-text-muted)">${fmtDur(pv.durationSec)}</span>
+                    </span>`).join("")
+                : `<span style="font-size:11px;color:var(--cx-text-muted)">No page navigation recorded in this session.</span>`;
+              return `
+                <div class="sess-card">
+                  <div class="sess-head">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                      <span class="badge ${stCls}">${esc(stTxt)}</span>
+                      <span class="badge indigo">${esc(s.customerName)}</span>
+                      <span class="mono" style="font-size:11.5px;font-weight:600">${esc(s.loginAtIst)}</span>
+                      <span class="mono" style="font-size:11px;color:var(--cx-text-muted)">· Total ${fmtDur(s.durationSec)}</span>
+                    </div>
+                    <div style="font-size:11px;color:var(--cx-text-muted)">
+                      ${esc(s.device)} · <span class="mono">${esc(s.ipAddress)}</span>
+                    </div>
+                  </div>
+                  <div style="margin-top:6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px">
+                    <span>📍 <strong>${esc(s.locationLabel || "Location resolved via GPS")}</strong></span>
+                    ${s.lat != null ? `<a class="link mono" style="font-size:10.5px" href="https://maps.google.com/?q=${s.lat},${s.lon}" target="_blank" rel="noopener">${Number(s.lat).toFixed(4)}, ${Number(s.lon).toFixed(4)}${s.accuracyM != null ? ` ±${Math.round(s.accuracyM)}m` : ""} ↗</a>` : ""}
+                  </div>
+                  <div class="sess-trail">${trailHtml}</div>
+                </div>`;
+            }).join("")
+          : `<div style="padding:20px;text-align:center;color:var(--cx-text-muted);font-size:12px">No login sessions recorded for this user in ${rangeLbl}.</div>`;
+
+        const badgeCls = (t) => t === "LOGIN_SUCCESS" ? "ok" : t.includes("LICENSE") || t === "GEO_DENIED" || t === "LOGIN_FAILED" ? "err" : t.includes("FORCE") ? "warn" : "";
+        const audHtml = (d.auditEvents || []).slice(0, 40).map((e) => `
+          <tr>
+            <td class="mono" style="font-size:11px;white-space:nowrap">${esc(e.createdAtIst)}</td>
+            <td><span class="badge ${badgeCls(e.eventType)}">${esc(e.eventType)}</span></td>
+            <td>${esc(e.customerName || "—")}</td>
+            <td>${renderPlace(e.locationLabel, e.lat, e.lon, e.accuracyM)}</td>
+            <td><div style="font-size:11px">${esc(e.device)}</div><div class="mono" style="font-size:10px;color:var(--cx-text-muted)">${esc(e.ipAddress)}</div></td>
+          </tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:var(--cx-text-muted)">No security events in ${rangeLbl}.</td></tr>`;
+
+        pane.innerHTML = `
+          <div class="card" style="margin-bottom:0">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2 style="font-size:17px;font-weight:700;color:var(--cx-text-strong)">${esc(u.fullName)}</h2>
+                  <span class="badge ${u.online ? "ok" : ""}">${u.online ? "● Online Now" : "Offline"}</span>
+                  ${custChips}
+                </div>
+                <div class="mono" style="font-size:11.5px;color:var(--cx-text-muted);margin-top:4px">
+                  Phone: ${esc(u.phone)} · Role: ${u.customers.length > 1 ? "QA Multi-Account" : "Standard"} · Window: ${rangeLbl}
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="btn btn-sm" onclick="exportUserHistoryCsv(${u.id})"><i data-lucide="download" style="width:13px;height:13px"></i> Export User CSV</button>
+                ${u.online ? `<button class="btn btn-sm btn-danger" onclick="forceLogoutUser(${u.id}, '${esc(u.fullName)}')">Force Logout</button>` : ""}
+              </div>
+            </div>
+          </div>
+
+          <div class="act-stat-5">
+            <div class="act-stat"><div class="k">Total Active Time</div><div class="v mono">${fmtDur(k.totalTimeSec)}</div><div class="s">Avg ${fmtDur(k.avgSessionSec)} / session</div></div>
+            <div class="act-stat"><div class="k">Sessions / Logins</div><div class="v mono">${k.totalSessions}</div><div class="s">${rangeLbl}</div></div>
+            <div class="act-stat"><div class="k">Page Visits</div><div class="v mono">${k.totalPageVisits}</div><div class="s">${(d.byPage || []).length} distinct modules</div></div>
+            <div class="act-stat"><div class="k">Login Locations</div><div class="v mono">${k.uniqueLocations}</div><div class="s">Parsed GPS places</div></div>
+            <div class="act-stat"><div class="k">License / Geo Alerts</div><div class="v mono" style="color:${(k.licenseConflicts + k.geoDenials) > 0 ? "var(--cx-red)" : "var(--cx-text-strong)"}">${k.licenseConflicts} / ${k.geoDenials}</div><div class="s">Kicked · Geo denied</div></div>
+          </div>
+
+          <div class="dwell-grid" style="margin-bottom:0">
+            <div class="card" style="margin-bottom:0">
+              <div class="card-title" style="margin-bottom:8px">Where ${esc(u.fullName)} Spends Time</div>
+              ${pageBarsHtml}
+            </div>
+            <div class="card" style="margin-bottom:0">
+              <div class="card-title" style="margin-bottom:8px">Login Locations &amp; Devices</div>
+              ${locsHtml}
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:0">
+            <div class="card-hdr" style="margin-bottom:10px">
+              <div>
+                <div class="card-title">Session-by-Session History &amp; Page Journey (${d.sessions.length})</div>
+                <div class="card-sub">Every login with exact parsed location, device, duration, and ordered page-by-page trail</div>
+              </div>
+            </div>
+            ${sessionsHtml}
+          </div>
+
+          <div class="card" style="margin-bottom:0">
+            <div class="card-title" style="margin-bottom:10px">Security &amp; Access Events (${d.auditEvents.length})</div>
+            <div class="table-wrap" style="max-height:280px;overflow-y:auto">
+              <table>
+                <thead><tr><th>Timestamp (IST)</th><th>Event</th><th>Customer</th><th>Parsed Location &amp; GPS</th><th>Device &amp; IP</th></tr></thead>
+                <tbody>${audHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+        lucide.createIcons();
+      } catch (err) {
+        pane.innerHTML = `<div class="card" style="padding:24px;color:var(--cx-red)">Failed to load user history: ${esc(err.message)}</div>`;
+      }
+    }
+
     async function loadDwell() {
-      const d = await api("/api/cortex/admin/activity/page-dwell?limit=200");
+      const cid = document.getElementById("act-cust-filter")?.value || "";
+      const qs = new URLSearchParams({ limit: "250" });
+      if (cid) qs.set("customerId", cid);
+      const d = await api("/api/cortex/admin/activity/page-dwell?" + qs.toString());
       document.getElementById("dwell-by-page-tbody").innerHTML =
-        (d.byPage || []).map((r) => `<tr><td><strong>${esc(r.page)}</strong></td><td class="mono">${r.visits}</td><td class="mono">${r.uniqueUsers}</td><td class="mono"><strong>${fmtDur(r.totalSec)}</strong></td></tr>`).join("") ||
+        (d.byPage || []).map((r) => `<tr><td><span class="dot" style="background:${pageColor(r.page)};margin-right:6px"></span><strong>${esc(pageLabel(r.page))}</strong></td><td class="mono">${r.visits}</td><td class="mono">${r.uniqueUsers}</td><td class="mono"><strong>${fmtDur(r.totalSec)}</strong></td></tr>`).join("") ||
         `<tr><td colspan="4" style="text-align:center;color:var(--cx-text-muted)">No page visits logged yet.</td></tr>`;
 
       document.getElementById("dwell-by-user-tbody").innerHTML =
-        (d.byUser || []).map((r) => `<tr><td><strong>${esc(r.fullName)}</strong> <span class="mono" style="color:var(--cx-text-muted)">${esc(r.phone)}</span></td><td class="mono">${r.visits}</td><td class="mono"><strong>${fmtDur(r.totalSec)}</strong></td><td class="mono" style="font-size:11px">${esc(r.lastVisitAtIst || "")}</td></tr>`).join("") ||
+        (d.byUser || []).map((r) => `<tr style="cursor:pointer" onclick="openUserHistory(${r.userId})"><td><strong>${esc(r.fullName)}</strong> <span class="mono" style="color:var(--cx-text-muted)">${esc(r.phone)}</span></td><td class="mono">${r.visits}</td><td class="mono"><strong>${fmtDur(r.totalSec)}</strong></td><td class="mono" style="font-size:11px">${esc(r.lastVisitAtIst || "")}</td></tr>`).join("") ||
         `<tr><td colspan="4" style="text-align:center;color:var(--cx-text-muted)">No user dwell data yet.</td></tr>`;
 
       document.getElementById("dwell-visits-tbody").innerHTML =
         (d.recentVisits || []).map((v) => `
           <tr>
             <td class="mono" style="font-size:11px">${esc(v.enteredAtIst)}</td>
-            <td><strong>${esc(v.fullName)}</strong><div class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(v.phone)}</div></td>
+            <td style="cursor:pointer" onclick="openUserHistory(${v.userId})"><strong>${esc(v.fullName)}</strong><div class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(v.phone)}</div></td>
             <td>${esc(v.customerName)}</td>
-            <td><span class="badge">${esc(v.page)}</span>${v.context ? ` <span style="font-size:11px;color:var(--cx-text-muted)">${esc(v.context)}</span>` : ""}</td>
+            <td><span class="badge">${esc(pageLabel(v.page))}</span>${v.context ? ` <span style="font-size:11px;color:var(--cx-text-muted)">${esc(v.context)}</span>` : ""}</td>
             <td class="mono"><strong>${fmtDur(v.durationSec)}</strong>${!v.exitedAtIst ? ' <span class="badge ok" style="font-size:9.5px">Live</span>' : ""}</td>
-            <td>${gpsLink(v.lat, v.lon, null)}</td>
-            <td class="mono" style="font-size:11px">${esc(v.ipAddress)}</td>
+            <td>${renderPlace(v.locationLabel, v.lat, v.lon, null)}</td>
+            <td><div style="font-size:11px">${esc(v.device || "Web")}</div><div class="mono" style="font-size:10px;color:var(--cx-text-muted)">${esc(v.ipAddress)}</div></td>
           </tr>
         `).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--cx-text-muted)">No page visits recorded yet.</td></tr>`;
     }
@@ -726,8 +1143,10 @@
     async function loadAuditLog() {
       const evType = document.getElementById("audit-type-filter")?.value || "ALL";
       const q = document.getElementById("audit-search")?.value || "";
+      const cid = document.getElementById("act-cust-filter")?.value || "";
       const qs = new URLSearchParams({ limit: "300", eventType: evType });
       if (q.trim()) qs.set("search", q.trim());
+      if (cid) qs.set("customerId", cid);
       const d = await api("/api/cortex/admin/activity/audit-log?" + qs.toString());
       const badgeCls = (t) =>
         t === "LOGIN_SUCCESS" ? "ok" : t.includes("LICENSE") || t === "GEO_DENIED" || t === "LOGIN_FAILED" ? "err" : t.includes("FORCE") ? "warn" : "";
@@ -738,11 +1157,27 @@
             <td><span class="badge ${badgeCls(e.eventType)}">${esc(e.eventType)}</span></td>
             <td><strong>${esc(e.fullName || "—")}</strong><div class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(e.phone)}</div></td>
             <td>${esc(e.customerName || "—")}</td>
-            <td>${gpsLink(e.lat, e.lon, e.accuracyM)}</td>
-            <td class="mono" style="font-size:11px">${esc(e.ipAddress)}</td>
+            <td>${renderPlace(e.locationLabel, e.lat, e.lon, e.accuracyM)}</td>
+            <td><div style="font-size:11px">${esc(e.device || "Web")}</div><div class="mono" style="font-size:10px;color:var(--cx-text-muted)">${esc(e.ipAddress)}</div></td>
             <td class="mono" style="font-size:10.5px;color:var(--cx-text-muted)">${esc(JSON.stringify(e.meta || {}))}</td>
           </tr>
         `).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--cx-text-muted)">No audit events match filter.</td></tr>`;
+    }
+
+    async function exportUserHistoryCsv(userId) {
+      try {
+        const res = await fetch(`/api/cortex/admin/activity/export-csv?kind=user&userId=${userId}&days=${actDays}`, {
+          headers: { Authorization: "Bearer " + TOKEN },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `cortex_f_user_${userId}_history.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch (err) { toast("Export failed: " + err.message, "err"); }
     }
 
     // ---- Modals & Mutations ----
@@ -909,7 +1344,7 @@
 
     async function refreshAll() {
       await Promise.all([loadOverview(), loadCustomers(), loadUsers(), loadSessions()]);
-      if (currentTab === "activity") { await loadDwell(); await loadAuditLog(); }
+      if (currentTab === "activity") reloadActivityView();
       lucide.createIcons();
     }
 
