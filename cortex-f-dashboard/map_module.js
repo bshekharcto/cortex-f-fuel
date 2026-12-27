@@ -954,7 +954,13 @@ function onMapDateChange(val) {
 }
 
 function switchMapRightTab(tab, btn) {
+  const curAsset = MAP_STATE.tripData?.asset || MAP_STATE.assets.find((x) => x.id === MAP_STATE.selectedAssetId);
+  if (curAsset && !curAsset.isTipper && ["trips", "repo", "config"].includes(tab)) {
+    tab = "insights";
+    btn = document.getElementById("mtab-insights");
+  }
   MAP_STATE.activeRightTab = tab;
+  MAP_STATE._userPickedInsights = (tab === "insights" && Boolean(curAsset?.isTipper));
   document.querySelectorAll("#map-right-tabs .noc-tab-btn").forEach((b) => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
   ["trips", "insights", "repo", "config", "geofences"].forEach((t) => {
@@ -967,8 +973,15 @@ function switchMapRightTab(tab, btn) {
 async function loadAssetShiftTrips() {
   if (!MAP_STATE.selectedAssetId) return;
   stopPlayback();
+  const selAsset = MAP_STATE.assets.find((x) => x.id === MAP_STATE.selectedAssetId);
+  const isTipSel = Boolean(selAsset?.isTipper);
   const loader = document.getElementById("map-trip-loading");
-  if (loader) loader.style.display = "flex";
+  if (loader) {
+    loader.textContent = isTipSel
+      ? "Scanning full-day GPS for Tipper haul trips..."
+      : "Loading GPS track, stop hotspots & fuel pins...";
+    loader.style.display = "flex";
+  }
 
   try {
     const body = {
@@ -1017,7 +1030,20 @@ function renderSelectedAssetHeader(d) {
   const badge = document.getElementById("mr-tipper-badge");
   if (badge) {
     badge.className = a.isTipper ? "badge badge-indigo" : "badge badge-neutral";
-    badge.textContent = a.isTipper ? "Tipper · Trips ON" : "Route & Dwell";
+    badge.textContent = a.isTipper ? "Tipper · Trips ON" : "No Trips · Track & Dwell";
+  }
+
+  // Strictly show Tipper-only tabs (AI Trips, AI Repo, Config) ONLY for Tippers!
+  // For Dozers, Excavators, Drills, Cranes, Tankers, Graders -> hide trip tabs & show Stops & Fuel.
+  const isTip = Boolean(a.isTipper);
+  ["mtab-trips", "mtab-repo", "mtab-config"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.style.display = isTip ? "" : "none";
+  });
+  if (!isTip && ["trips", "repo", "config"].includes(MAP_STATE.activeRightTab)) {
+    switchMapRightTab("insights", document.getElementById("mtab-insights"));
+  } else if (isTip && MAP_STATE.activeRightTab === "insights" && !MAP_STATE._userPickedInsights) {
+    switchMapRightTab("trips", document.getElementById("mtab-trips"));
   }
 }
 
@@ -1157,6 +1183,16 @@ function renderTripAnalyticsTab(d) {
   const a = d.asset || {};
   const ai = d.aiDiscovery || {};
   const trips = d.trips || [];
+
+  // Guard: non-Tipper equipment (Dozer, Excavator, Drill, Crane, Grader, Tanker) do not make haul trips
+  if (!a.isTipper) {
+    el.innerHTML = `
+      <div class="map-empty-box">
+        <div style="font-weight:600;color:var(--cx-text)">Trip Analytics is Tipper-Only</div>
+        <div style="font-size:12px;color:var(--cx-text-muted);margin-top:4px">${a.assetClass || "This equipment"} does not make haul trips. View its GPS track, stop hotspots, and refuel/drain pins under <strong>Stops &amp; Fuel</strong>.</div>
+      </div>`;
+    return;
+  }
 
   if (!s.rawPoints) {
     el.innerHTML = `

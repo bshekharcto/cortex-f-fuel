@@ -424,3 +424,66 @@ def test_asset_class_profiles_differentiate_tipper_dozer_excavator_drill_crane()
     assert foren["classProfile"]["classKey"] == "crane"
     assert foren["maxClassBurnLhr"] == 15.0
     assert any("Crane" in r for r in foren["reasons"])
+
+
+def test_map_trips_strictly_tipper_only_never_runs_for_dozer_or_excavator(tmp_path, monkeypatch):
+    from app.main import _MOD as cortex_server
+
+    # Verify _is_tipper_asset classification
+    assert cortex_server._is_tipper_asset("Tipper truck", "BEML-DUMPER-60714") is True
+    assert cortex_server._is_tipper_asset("Dump truck", "CAT-DUMPER-1213") is True
+    assert cortex_server._is_tipper_asset("Dozer", "BEML-DOZER-13932") is False
+    assert cortex_server._is_tipper_asset("Excavator general", "HYDRAULIC EXCAVATOR -Zaxis 370GI-6") is False
+    assert cortex_server._is_tipper_asset("Excavator medium", "HYDRAULIC EXCAVATOR-10199") is False
+    assert cortex_server._is_tipper_asset("Drill machine", "DRILL REL-6021811") is False
+    assert cortex_server._is_tipper_asset("Motor grader", "GRADER-1") is False
+    assert cortex_server._is_tipper_asset("Water tanker", "WATER TANKER-1") is False
+    assert cortex_server._is_tipper_asset("Crane", "CRANE-40T") is False
+
+    # End-to-end /api/cortex/map-trips for a Dozer moving back and forth >500m must return 0 trips & non-tipper mode
+    async def fake_assets_sites(_auth=None):
+        return (
+            [{"id": 555, "name": "BEML-DOZER-13932", "assetClassName": "Dozer", "siteName": "GOC WCL", "siteId": 10}],
+            [{"id": 10, "name": "GOC WCL"}],
+        )
+
+    async def fake_playback(_aid, _ds, _auth=None):
+        # Back-and-forth GPS track between two points 600m apart (would look like trips if trip engine ran!)
+        base_ts = [
+            ("2026-12-27T01:00:00Z", 20.0000, 79.0000),
+            ("2026-12-27T01:03:00Z", 20.0000, 79.0000),
+            ("2026-12-27T01:10:00Z", 20.0055, 79.0000),
+            ("2026-12-27T01:14:00Z", 20.0055, 79.0000),
+            ("2026-12-27T01:22:00Z", 20.0000, 79.0000),
+            ("2026-12-27T01:26:00Z", 20.0000, 79.0000),
+            ("2026-12-27T01:34:00Z", 20.0055, 79.0000),
+            ("2026-12-27T01:38:00Z", 20.0055, 79.0000),
+        ]
+        return [{"timestamp": ts, "latitude": la, "longitude": lo, "vehicleStatus": "A"} for ts, la, lo in base_ts]
+
+    async def fake_gfs(_sids, _auth=None):
+        return []
+
+    async def fake_req(method, path, **kwargs):
+        return [] if "events" in path else {}
+
+    hdrs = _make_valid_session_hdr(tmp_path)
+    monkeypatch.setattr(cortex_server, "_get_all_assets_and_sites", fake_assets_sites)
+    monkeypatch.setattr(cortex_server, "_get_raw_playback", fake_playback)
+    monkeypatch.setattr(cortex_server, "_get_beta_geofences", fake_gfs)
+    monkeypatch.setattr(cortex_server.client, "request", fake_req)
+
+    tc = TestClient(vercel_app)
+    r = tc.post(
+        "/api/cortex/map-trips",
+        json={"assetId": 555, "shift": "ALL_DAY", "date": "2026-12-27"},
+        headers=hdrs,
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["asset"]["isTipper"] is False
+    assert body["config"]["tripMode"] == "non-tipper"
+    assert body["trips"] == []
+    assert body["autoZones"] == []
+    assert body["aiDiscovery"]["status"] == "non-tipper"
+    assert body["summary"]["tripCount"] == 0

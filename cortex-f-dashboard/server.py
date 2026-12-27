@@ -2664,7 +2664,18 @@ async def analyze_map_trips(body: MapTripsRequest, auth: AuthContext = Depends(r
         candidates.sort(key=lambda x: x["score"], reverse=True)
         return candidates[:4]
 
-    if len(pts) >= 5:
+    if not is_tipper:
+        # Strict domain rule: ONLY Tippers / Dumpers make haul trips.
+        # Dozers, Excavators, Drills, Graders, Cranes & Tankers never run trip detection.
+        trip_mode = "non-tipper"
+        ai_discovery.update({
+            "status": "non-tipper",
+            "source": "disabled-for-class",
+            "confidence": 0,
+            "headline": f"Trips disabled for {asset_class} — Tipper-only feature.",
+            "reasoning": "Only Tippers / Dumpers make haul trips. Showing GPS track, speed profile, stop/dwell hotspots, and refuel/drain pins for this machine.",
+        })
+    elif len(pts) >= 5:
         manual_l = [gf_by_id[gid] for gid in load_zone_ids if gid in gf_by_id]
         manual_d = [gf_by_id[gid] for gid in dump_zone_ids if gid in gf_by_id]
 
