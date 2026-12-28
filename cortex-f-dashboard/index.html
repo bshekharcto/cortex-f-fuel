@@ -793,6 +793,94 @@
     .noc-cls-matrix-row.is-current td {
       background: var(--cx-primary-soft); font-weight: 600; color: var(--cx-text-strong);
     }
+
+    /* Clickable Diagnostic Audit Badge & Cutoff RCA Modal */
+    .badge-clickable {
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .badge-clickable:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+    }
+    body.cx-scope-dark .badge-clickable:hover {
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    }
+    .rca-backdrop {
+      position: fixed; inset: 0; z-index: 950;
+      background: rgba(15, 23, 42, 0.52);
+      backdrop-filter: blur(3px);
+      display: none; align-items: center; justify-content: center;
+      padding: 18px;
+    }
+    .rca-backdrop.open { display: flex; }
+    .rca-dialog {
+      width: 100%; max-width: 780px; max-height: 90vh;
+      background: var(--cx-surface);
+      border: 1px solid var(--cx-border-strong);
+      border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .rca-head {
+      padding: 16px 20px; border-bottom: 1px solid var(--cx-border);
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+      background: var(--cx-surface-soft);
+    }
+    .rca-body {
+      padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+    }
+    .rca-foot {
+      padding: 12px 20px; border-top: 1px solid var(--cx-border);
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: var(--cx-surface-soft);
+    }
+    .rca-summary-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+    }
+    @media (max-width: 720px) { .rca-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .rca-metric {
+      padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--cx-border); background: var(--cx-surface-soft);
+    }
+    .rca-metric.highlight {
+      border-color: var(--cx-primary-border); background: var(--cx-primary-soft);
+    }
+    .rca-metric-k { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-faint); }
+    .rca-metric-v { font-size: 14px; font-weight: 700; color: var(--cx-text-strong); margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .rca-metric-s { font-size: 10.5px; color: var(--cx-text-muted); margin-top: 2px; line-height: 1.35; }
+    .rca-section {
+      padding: 13px 15px; border-radius: 10px;
+      border: 1px solid var(--cx-border); background: var(--cx-surface);
+    }
+    .rca-section.callout-warn {
+      border-left: 3px solid var(--cx-orange); background: var(--cx-surface-soft);
+    }
+    .rca-section.callout-crit {
+      border-left: 3px solid var(--cx-red); background: var(--cx-surface-soft);
+    }
+    .rca-section.callout-ok {
+      border-left: 3px solid var(--cx-green); background: var(--cx-surface-soft);
+    }
+    .rca-sec-title {
+      font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--cx-text-strong); margin-bottom: 7px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .rca-list {
+      margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.55; color: var(--cx-text);
+    }
+    .rca-list li + li { margin-top: 5px; }
+    .rca-steps {
+      margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.58; color: var(--cx-text);
+    }
+    .rca-steps li + li { margin-top: 6px; }
+    .rca-formula {
+      margin-top: 8px; padding: 8px 10px; border-radius: 7px;
+      background: var(--cx-surface-soft); border: 1px dashed var(--cx-border-strong);
+      font-size: 11.5px; color: var(--cx-text-strong);
+    }
     .kv-list { display: flex; flex-direction: column; }
     .kv-row {
       display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
@@ -2119,8 +2207,8 @@
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                       <h2 id="noc-name" style="font-size:18px;font-weight:700;color:var(--cx-text)">—</h2>
                       <span id="noc-status-badge" class="badge badge-positive">—</span>
-                      <span id="noc-volt-badge" class="badge badge-teal">—</span>
-                      <span id="noc-verdict-badge" class="badge badge-purple">—</span>
+                      <button type="button" id="noc-volt-badge" class="badge badge-teal badge-clickable" onclick="openCutoffRcaModal()" title="Click for cutoff voltage target, root cause &amp; field fix steps">—</button>
+                      <button type="button" id="noc-verdict-badge" class="badge badge-purple badge-clickable" onclick="openCutoffRcaModal()" title="Click for root cause analysis &amp; exact technician fix playbook">—</button>
                     </div>
                     <div id="noc-meta" style="font-size:11.5px;color:var(--cx-text-muted);margin-top:3px">—</div>
                   </div>
@@ -2740,6 +2828,31 @@
     </div>
   </div>
   <div class="cx-toast-stack" id="cx-toast-stack" aria-live="polite"></div>
+
+  <!-- Cutoff Voltage & Ignition Hours Root Cause Analysis & Field Fix Modal -->
+  <div class="rca-backdrop" id="cutoff-rca-modal" role="dialog" aria-modal="true" aria-labelledby="rca-modal-title" onclick="if(event.target===this) closeCutoffRcaModal()">
+    <div class="rca-dialog">
+      <div class="rca-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h3 id="rca-modal-title" style="font-size:16px;font-weight:700;color:var(--cx-text-strong);margin:0">Ignition &amp; Cutoff Voltage Diagnostic</h3>
+            <span id="rca-sev-badge" class="badge badge-negative">—</span>
+            <span id="rca-code-badge" class="badge badge-neutral mono">—</span>
+          </div>
+          <div id="rca-modal-sub" style="font-size:11.5px;color:var(--cx-text-muted);margin-top:4px">—</div>
+        </div>
+        <button type="button" class="btn btn-secondary" style="padding:4px 9px;font-size:13px" onclick="closeCutoffRcaModal()" aria-label="Close">✕</button>
+      </div>
+      <div class="rca-body" id="rca-modal-body"></div>
+      <div class="rca-foot">
+        <span style="font-size:11px;color:var(--cx-text-muted)" id="rca-foot-note">Share this fix ticket directly with your hardware / site technician team.</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="button" class="btn btn-primary" onclick="copyCutoffFixTicket()">Copy Technician Fix Ticket</button>
+          <button type="button" class="btn btn-secondary" onclick="closeCutoffRcaModal()">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script>
     // Auth Guard, Activity Tracker & Single-Session License Guard
@@ -4892,6 +5005,353 @@
       return `<div class="kv-row"><span class="kv-k">${k}</span><span class="kv-v ${cls}">${v}</span></div>`;
     }
 
+    // ==================== INTERACTIVE CUTOFF VOLTAGE & IGNITION HOURS RCA ENGINE ====================
+    let _lastCutoffRcaTicket = "";
+
+    function _escHtml(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function buildCutoffRcaDiagnosis(a) {
+      const t = (a && a.telemetry) || {};
+      const prof = (a && a.drainProfile) || {};
+      const vendorRaw = String(t.vendor || "Omnicomm").trim();
+      const vendorUp = vendorRaw.toUpperCase();
+      const isTeltonika = vendorUp.includes("TELT") || String(a.whereToSet || "").toLowerCase().includes("teltonika");
+      const isCogn = vendorUp === "COGN";
+      const isBeml = /\bbeml\b/i.test(a.name || "");
+      const systemVolt = String(a.systemVoltage || "24V").trim() || "24V";
+      const is12v = systemVolt.includes("12");
+      const staticVerdict = String(t.verdict || "").trim();
+      const whereToSet = a.whereToSet || (isTeltonika ? "Teltonika Configurator / MySQL" : "Omnicomm Configurator");
+
+      const maxClassBurn = Number(prof.maxPhysicalBurnLhr || 55);
+      const refNormalBurn = Number(prof.fleetStats?.burnP50Lhr || ((prof.normalBurnRangeLhr?.[0] || 18) + (prof.normalBurnRangeLhr?.[1] || 42)) / 2 || 36);
+      const consumed = Number(a.totalFuelConsumption || 0);
+      const onHrs = Number(a.onHrs || 0);
+      const reportedRate = Number(a.avgHourlyConsumption || 0);
+      const estTrueHrs = consumed > 0 && refNormalBurn > 0 ? +(consumed / refNormalBurn).toFixed(1) : null;
+
+      // Live real-time under-counting check (catches BEML-DUMPER-60446: 639 L in 1.1h = 583 L/hr!)
+      const isLiveIgnUndercount =
+        (consumed >= 30 && reportedRate > Math.max(maxClassBurn * 1.45, 75)) ||
+        (consumed >= 40 && onHrs > 0 && onHrs < 0.6 && (consumed / Math.max(onHrs, 0.05)) > maxClassBurn * 1.45) ||
+        (consumed >= 50 && onHrs === 0);
+
+      // Compute exact target cutoff voltage & hysteresis
+      let targetCutoff = String(a.recommendedCutoff || "").trim();
+      let hysteresisOff = is12v ? "13.10 V" : "25.60 V";
+      let debounceSec = "20 seconds";
+      if (isBeml && !is12v && (isLiveIgnUndercount || isCogn)) {
+        targetCutoff = "26.00 V";
+        hysteresisOff = "25.60 V";
+      } else if (!targetCutoff) {
+        targetCutoff = is12v ? "13.50 V" : "26.20 V";
+      }
+      const voltNumMatch = targetCutoff.match(/(\d+(?:\.\d+)?)\s*V/i);
+      const targetVNum = voltNumMatch ? parseFloat(voltNumMatch[1]) : (is12v ? 13.5 : (isBeml ? 26.0 : 26.2));
+      const targetMv = Math.round(targetVNum * 1000);
+      const hasMeasuredVoltage = Boolean(t.restVBand || t.movVBand || (Number(t.maxV || 0) > 1));
+
+      let faultCode = staticVerdict || "VERIFIED";
+      let severity = "OK";
+      let sevBadgeCls = "badge-positive";
+      let badgeCls = "badge-purple";
+      let calloutCls = "callout-ok";
+      let headline = "Ignition & Voltage Cutoff Looks Healthy";
+      let rootCauses = [];
+      let steps = [];
+      let conflictNote = "";
+
+      if (isLiveIgnUndercount) {
+        faultCode = "LIVE_IGNITION_UNDERCOUNT";
+        severity = "CRITICAL · HOURS FAULT";
+        sevBadgeCls = "badge-negative";
+        badgeCls = "badge-negative";
+        calloutCls = "callout-crit";
+        headline = `Engine ON hours are severely under-counted (${onHrs.toFixed(1)}h reported vs ~${estTrueHrs ?? "?"}h estimated for ${consumed.toFixed(0)} L burn)`;
+
+        if (staticVerdict === "WRONG_CUTOFF_TOO_LOW_OR_NOT_SET") {
+          conflictNote = `Why the static audit said "${staticVerdict}": ${vendorRaw} terminals do not transmit raw voltage to Timestream (0.0 V), and GPS Status A stayed ${t.pctStatusA7d || "97+"}% ON. Inside Omnicomm Fuel Telemetry, the exact opposite is happening — Engine ON is stuck OFF (${onHrs.toFixed(1)}h ON / ${(a.engineOffSec / 3600).toFixed(1)}h OFF), proving Omnicomm's ignition threshold is TOO HIGH (or voltage is sagging below cutoff).`;
+        }
+
+        rootCauses.push(`Fuel burn (${consumed.toFixed(1)} L) is genuine from the LLS tank curve, but Omnicomm logged only ${onHrs.toFixed(1)}h Engine ON, inflating Burn Rate to ${reportedRate.toFixed(0)} L/hr (class max is ~${maxClassBurn.toFixed(0)} L/hr).`);
+        if (isBeml && !is12v) {
+          rootCauses.push(`BEML 24V alternators charge lower (measured sibling BEML-DUMPER-60973: 26.5–27.1 V running vs 24.2–25.4 V resting) than CAT dumpers (27.6–28.6 V). Under headlight/blower load, BEML voltage sags to 26.2–26.8 V — sitting below a 26.8–27.2 V Omnicomm cutoff for most of the shift.`);
+        } else {
+          rootCauses.push(`The ${vendorRaw} terminal's Virtual Ignition cutoff is set above this machine's loaded alternator voltage (or the physical IGN wire has a loose/corroded tap dropping voltage during operation).`);
+        }
+        if (Number(t.flipsPerDay || 0) >= 8) {
+          rootCauses.push(`High ignition chatter (${t.flipsPerDay} flips/day) confirms voltage is oscillating right across the threshold boundary.`);
+        }
+
+        steps = [
+          `Open ${whereToSet} for Terminal/IMEI ${a.imei || "on this unit"} and go to Settings -> Ignition.`,
+          `Read live Onboard Supply Voltage: wait 5 min with Engine OFF (expect ${is12v ? "12.2–12.8 V" : "24.2–25.4 V"}), then start Engine ON at idle with headlights/AC ON (expect ${is12v ? "13.6–14.2 V" : isBeml ? "26.4–27.2 V" : "27.2–28.4 V"}).`,
+          isTeltonika
+            ? `Set Ignition High-Voltage Cutoff to ${targetVNum.toFixed(2)} V (${targetMv} mV) with ${debounceSec} debounce (Engine OFF threshold ${hysteresisOff}).`
+            : `Set Virtual Ignition ON Threshold to ${targetVNum.toFixed(2)} V (OFF hysteresis ${hysteresisOff} if firmware supports dual thresholds) and Debounce Delay to ${debounceSec}.`,
+          `If live Engine ON voltage reads below ${is12v ? "13.2 V" : "25.8 V"} at the terminal, do NOT lower cutoff into the resting battery zone — inspect the alternator/regulator & power tap, or wire physical Key-ON (ACC ${systemVolt}) directly to the terminal IGN pin.`,
+          `Verify next shift: Engine ON hours should climb to ~${estTrueHrs ?? "10–16"}h/day and Burn Rate should drop from ${reportedRate.toFixed(0)} L/hr into the normal ${prof.normalBurnRangeLhr ? prof.normalBurnRangeLhr[0] + "–" + prof.normalBurnRangeLhr[1] : "16–45"} L/hr range.`
+        ];
+      } else if (staticVerdict === "WRONG_CUTOFF_TOO_LOW_OR_NOT_SET") {
+        severity = "ACTION REQUIRED";
+        sevBadgeCls = "badge-warning";
+        badgeCls = "badge-purple";
+        calloutCls = "callout-warn";
+        headline = `Cutoff voltage is unset or too low — terminal stays stuck ON/Active while parked`;
+        rootCauses.push(`Current inferred setup: ${a.voltageSetup || "Cutoff unset or below resting battery voltage"}.`);
+        if (t.statusAAtPark || t.pctStatusA7d) {
+          rootCauses.push(`Timestream 7–10d audit shows Status=A on ${t.statusAAtPark || t.pctStatusA7d}% of parked points${t.parkPts ? " (" + t.parkPts + " parked samples)" : ""}, inflating reported active/idle hours and masking real stops.`);
+        }
+        if (!hasMeasuredVoltage) {
+          rootCauses.push(`This ${vendorRaw} terminal sends 0.0 V in Timestream packets, so exact live resting vs running voltage must be verified directly inside ${whereToSet}.`);
+        } else {
+          rootCauses.push(`Measured voltage bands — Resting (Engine OFF): ${t.restVBand || "—"} | Running (Engine ON): ${t.movVBand || "—"}.`);
+        }
+        steps = [
+          `Connect to Terminal/IMEI ${a.imei || "—"} in ${whereToSet} -> Ignition / Power Voltage settings.`,
+          `Check current cutoff setting (likely disabled or < ${is12v ? "12.5 V" : "24.5 V"}).`,
+          isTeltonika
+            ? `Update Voltage Cutoff in ${whereToSet} to ${targetVNum.toFixed(2)} V (${targetMv} mV) with ${debounceSec} debounce.`
+            : `Set Virtual Ignition Cutoff to ${targetVNum.toFixed(2)} V (OFF hysteresis ${hysteresisOff}) with ${debounceSec} debounce.`,
+          `Confirm live Engine OFF voltage is below ${targetVNum.toFixed(2)} V (status turns N/OFF within 20s of shutdown) and Engine ON idle+headlights voltage stays safely above ${targetVNum.toFixed(2)} V.`
+        ];
+      } else if (staticVerdict === "WRONG_CUTOFF_TOO_HIGH") {
+        severity = "ACTION REQUIRED";
+        sevBadgeCls = "badge-negative";
+        badgeCls = "badge-negative";
+        calloutCls = "callout-crit";
+        headline = `Cutoff voltage is set TOO HIGH — engine reads OFF even while moving`;
+        rootCauses.push(`Current inferred setup: ${a.voltageSetup || "Cutoff set above alternator charging voltage"}.`);
+        if (t.pctStatusNWhenMov) {
+          rootCauses.push(`Device reported Status=N (OFF) on ${t.pctStatusNWhenMov}% of moving points (speed > 1 km/h), directly causing lost Engine ON hours and artificially high L/hr burn rates.`);
+        }
+        if (hasMeasuredVoltage) {
+          rootCauses.push(`Measured voltage bands — Resting: ${t.restVBand || "—"} | Moving/Running: ${t.movVBand || "—"}.`);
+        }
+        steps = [
+          `Open ${whereToSet} for Terminal/IMEI ${a.imei || "—"} -> Ignition / Voltage Threshold.`,
+          isTeltonika
+            ? `Lower Voltage Cutoff to ${targetVNum.toFixed(2)} V (${targetMv} mV) and set ${debounceSec} debounce.`
+            : `Lower Virtual Ignition Cutoff to ${targetVNum.toFixed(2)} V (OFF hysteresis ${hysteresisOff}) with ${debounceSec} debounce.`,
+          `Start engine at idle with headlights/AC ON and verify Ignition flips ON and stays steady above ${targetVNum.toFixed(2)} V.`,
+          `If running voltage drops below ${is12v ? "13.2 V" : "25.8 V"}, check alternator charging output or switch to a hardwired Key-ON IGN signal.`
+        ];
+      } else if (staticVerdict === "WRONG_CHATTERING") {
+        severity = "ACTION REQUIRED";
+        sevBadgeCls = "badge-warning";
+        badgeCls = "badge-warning";
+        calloutCls = "callout-warn";
+        headline = `Cutoff sits on the voltage boundary — causing rapid ON/OFF ignition chattering`;
+        rootCauses.push(`Current inferred setup: ${a.voltageSetup || "Threshold on battery/alternator boundary"} with ${t.flipsPerDay || "high"} ignition flips/day.`);
+        rootCauses.push(`Battery surface-charge recovery after shutoff or loaded alternator ripple crosses the single threshold repeatedly, fragmenting shift hours and triggering false start/stop counts.`);
+        steps = [
+          `Open ${whereToSet} for Terminal/IMEI ${a.imei || "—"} -> Ignition settings.`,
+          isTeltonika
+            ? `Set Voltage Cutoff cleanly to ${targetVNum.toFixed(2)} V (${targetMv} mV) and enable ${debounceSec} ON/OFF debounce.`
+            : `Set Virtual Ignition Cutoff to ${targetVNum.toFixed(2)} V, enable OFF hysteresis at ${hysteresisOff}, and set ${debounceSec} debounce delay.`,
+          `Verify ignition flips/day drops below ~8–12 realistic start/stop cycles over the next 24h.`
+        ];
+      } else if (staticVerdict.includes("OFFLINE") || staticVerdict.includes("NO_DATA")) {
+        severity = "OFFLINE / NO TELEMETRY";
+        sevBadgeCls = "badge-neutral";
+        badgeCls = "badge-neutral";
+        calloutCls = "callout-warn";
+        headline = `No recent Timestream GPS/Voltage packets (${staticVerdict})`;
+        rootCauses.push(`The GPS/voltage telemetry stream for IMEI ${a.imei || "—"} had 0 recent records in Timestream${consumed > 0 ? ", even though LLS fuel data is still arriving (check if two devices/IMEIs are mismatched)." : "."}`);
+        steps = [
+          `Verify terminal power supply fuse, GSM/GPRS SIM data balance, and antenna connection on ${a.name}.`,
+          `Confirm IMEI ${a.imei || "—"} in Cognecto Asset Master matches the physical device mounted on the machine.`,
+          `Once online for 48h, set ${systemVolt} ignition cutoff to ${targetVNum.toFixed(2)} V (${whereToSet}) with ${debounceSec} debounce.`
+        ];
+      } else if (staticVerdict === "LOW_DATA") {
+        severity = "MONITORING";
+        sevBadgeCls = "badge-neutral";
+        badgeCls = "badge-neutral";
+        calloutCls = "callout-warn";
+        headline = `Insufficient recent packets to verify exact voltage bands`;
+        rootCauses.push(`Too few moving/parked packets in the audit window to statistically separate resting vs running voltage.`);
+        steps = [
+          `Apply standard ${systemVolt} baseline cutoff ${targetVNum.toFixed(2)} V in ${whereToSet} with ${debounceSec} debounce.`,
+          `Re-audit after 48 hours of active operation.`
+        ];
+      } else {
+        severity = "HEALTHY";
+        sevBadgeCls = "badge-positive";
+        badgeCls = "badge-positive";
+        calloutCls = "callout-ok";
+        headline = `Ignition cutoff & voltage separation are verified healthy`;
+        rootCauses.push(hasMeasuredVoltage
+          ? `Clean separation observed between Resting (${t.restVBand || "—"}) and Running (${t.movVBand || "—"}) bands.`
+          : `Engine hours (${onHrs.toFixed(1)}h) and burn rate (${reportedRate.toFixed(1)} L/hr) align cleanly with ${prof.classLabel || a.assetClass} operating limits.`);
+        steps = [
+          `Keep current cutoff at ${targetCutoff} in ${whereToSet}.`,
+          `No field intervention required unless burn rate exceeds ${maxClassBurn.toFixed(0)} L/hr or Engine ON drops unexpectedly.`
+        ];
+      }
+
+      const shortVerdict = isLiveIgnUndercount
+        ? "IGNITION HOURS FAULT (Cutoff Too High)"
+        : (staticVerdict || "Verified Active");
+      const badgeText = isLiveIgnUndercount
+        ? `Fault: IGNITION CUTOFF / HOURS ↗`
+        : (staticVerdict ? `Audit: ${staticVerdict} ↗` : `Cutoff: ${targetCutoff} ↗`);
+
+      const formula = `Midpoint Formula: Cutoff = (V_engine_off_max + V_engine_on_loaded) / 2  |  Expected ${systemVolt} ${isBeml ? "BEML " : ""}range: OFF ${is12v ? "12.2–12.8 V" : "24.2–25.4 V"} · ON ${is12v ? "13.6–14.2 V" : isBeml ? "26.5–27.1 V" : "27.2–28.4 V"} -> Target ${targetVNum.toFixed(2)} V`;
+
+      return {
+        faultCode,
+        severity,
+        sevBadgeCls,
+        badgeCls,
+        badgeText,
+        shortVerdict,
+        calloutCls,
+        headline,
+        conflictNote,
+        rootCauses,
+        steps,
+        formula,
+        whereToSet,
+        targetCutoff: `${targetVNum.toFixed(2)} V${isTeltonika ? ` (${targetMv} mV)` : ""}`,
+        hysteresisOff,
+        debounceSec,
+        systemVolt,
+        vendorRaw,
+        hasMeasuredVoltage,
+        consumed,
+        onHrs,
+        reportedRate,
+        estTrueHrs,
+        maxClassBurn,
+        staticVerdict,
+      };
+    }
+
+    function openCutoffRcaModal() {
+      const a = ASSETS.find(x => x.name === selectedAssetName) || ASSETS[0];
+      if (!a) return;
+      const t = a.telemetry || {};
+      const d = buildCutoffRcaDiagnosis(a);
+
+      document.getElementById("rca-modal-title").textContent = `${a.name} — Cutoff Voltage & Ignition RCA`;
+      const sevEl = document.getElementById("rca-sev-badge");
+      sevEl.className = `badge ${d.sevBadgeCls}`;
+      sevEl.textContent = d.severity;
+      document.getElementById("rca-code-badge").textContent = d.faultCode;
+      document.getElementById("rca-modal-sub").textContent = `${a.site} · ${a.assetClass} · Asset ID ${a.id} · IMEI ${a.imei || "—"} · Vendor ${d.vendorRaw} (${d.systemVolt})`;
+
+      const vBandVal = d.hasMeasuredVoltage
+        ? `${t.restVBand || (t.minV + "V")} / ${t.movVBand || (t.maxV + "V")}`
+        : "0.0 V (Not in Timestream)";
+      const vBandSub = d.hasMeasuredVoltage
+        ? "Measured Resting / Running bands"
+        : `Read live voltage inside ${d.whereToSet}`;
+
+      document.getElementById("rca-modal-body").innerHTML = `
+        <div class="rca-summary-grid">
+          <div class="rca-metric highlight">
+            <div class="rca-metric-k">Recommended Cutoff</div>
+            <div class="rca-metric-v mono" style="color:var(--cx-primary)">${_escHtml(d.targetCutoff)}</div>
+            <div class="rca-metric-s">OFF ${_escHtml(d.hysteresisOff)} · ${_escHtml(d.debounceSec)} debounce</div>
+          </div>
+          <div class="rca-metric">
+            <div class="rca-metric-k">Where To Configure</div>
+            <div class="rca-metric-v" style="font-size:13px">${_escHtml(d.whereToSet)}</div>
+            <div class="rca-metric-s">IMEI: <span class="mono">${_escHtml(a.imei || "—")}</span></div>
+          </div>
+          <div class="rca-metric">
+            <div class="rca-metric-k">Live Burn vs Engine ON</div>
+            <div class="rca-metric-v mono" style="color:${d.faultCode === 'LIVE_IGNITION_UNDERCOUNT' ? 'var(--cx-red)' : 'var(--cx-text-strong)'}">${d.consumed.toFixed(0)} L / ${d.onHrs.toFixed(1)}h</div>
+            <div class="rca-metric-s">${d.reportedRate.toFixed(0)} L/h (Est. ~${d.estTrueHrs ?? "—"}h · Max ${d.maxClassBurn.toFixed(0)} L/h)</div>
+          </div>
+          <div class="rca-metric">
+            <div class="rca-metric-k">Voltage &amp; Status A</div>
+            <div class="rca-metric-v mono" style="font-size:12.5px">${_escHtml(vBandVal)}</div>
+            <div class="rca-metric-s">${_escHtml(vBandSub)}${t.pctStatusA7d ? ` · Status A ${t.pctStatusA7d}%` : ""}</div>
+          </div>
+        </div>
+
+        <div class="rca-section ${d.calloutCls}">
+          <div class="rca-sec-title">
+            <span>Root Cause Analysis</span>
+            ${d.staticVerdict && d.staticVerdict !== d.faultCode ? `<span class="badge badge-neutral mono" style="font-size:10px">Static CSV: ${_escHtml(d.staticVerdict)}</span>` : ""}
+          </div>
+          <div style="font-size:13px;font-weight:600;color:var(--cx-text-strong);margin-bottom:7px">${_escHtml(d.headline)}</div>
+          ${d.conflictNote ? `<div style="font-size:12px;color:var(--cx-text);background:var(--cx-surface);border:1px solid var(--cx-border);border-radius:7px;padding:8px 10px;margin-bottom:8px"><strong>Live vs Static Audit Reconciliation:</strong> ${_escHtml(d.conflictNote)}</div>` : ""}
+          <ul class="rca-list">
+            ${d.rootCauses.map(r => `<li>${_escHtml(r)}</li>`).join("")}
+          </ul>
+        </div>
+
+        <div class="rca-section">
+          <div class="rca-sec-title">
+            <span>Exact Field Fix Playbook (Step-by-Step)</span>
+            <span class="badge badge-teal mono">${_escHtml(d.systemVolt)} · ${_escHtml(d.vendorRaw)}</span>
+          </div>
+          <ol class="rca-steps">
+            ${d.steps.map(s => `<li>${_escHtml(s)}</li>`).join("")}
+          </ol>
+          <div class="rca-formula mono">${_escHtml(d.formula)}</div>
+        </div>
+      `;
+
+      // Pre-build clean zero-emoji plain-text WhatsApp/Jira technician fix ticket
+      _lastCutoffRcaTicket = [
+        `CORTEX-F IGNITION & CUTOFF VOLTAGE FIX TICKET`,
+        `Equipment: ${a.name} (${a.assetClass})`,
+        `Site: ${a.site} | Asset ID: ${a.id} | IMEI: ${a.imei || "N/A"}`,
+        `Terminal / System: ${d.vendorRaw} (${d.systemVolt})`,
+        `Fault Code: ${d.faultCode} (${d.severity})`,
+        `Live Telemetry: ${d.consumed.toFixed(1)} L burned, ${d.onHrs.toFixed(1)}h Engine ON (${d.reportedRate.toFixed(0)} L/hr vs class max ${d.maxClassBurn.toFixed(0)} L/hr)`,
+        ``,
+        `RECOMMENDED CONFIGURATION:`,
+        `- Where to Set: ${d.whereToSet}`,
+        `- Set Ignition ON Cutoff To: ${d.targetCutoff}`,
+        `- Set Ignition OFF Hysteresis: ${d.hysteresisOff}`,
+        `- Set Debounce Delay: ${d.debounceSec}`,
+        ``,
+        `ROOT CAUSE:`,
+        ...d.rootCauses.map(r => `- ${r}`),
+        ...(d.conflictNote ? [`- Note: ${d.conflictNote}`] : []),
+        ``,
+        `FIX STEPS FOR FIELD TEAM:`,
+        ...d.steps.map((s, idx) => `${idx + 1}. ${s}`),
+      ].join("\n");
+
+      document.getElementById("cutoff-rca-modal").classList.add("open");
+    }
+
+    function closeCutoffRcaModal() {
+      const m = document.getElementById("cutoff-rca-modal");
+      if (m) m.classList.remove("open");
+    }
+
+    async function copyCutoffFixTicket() {
+      if (!_lastCutoffRcaTicket) return;
+      try {
+        await navigator.clipboard.writeText(_lastCutoffRcaTicket);
+        showCortexToast("Technician fix ticket copied to clipboard", "success");
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = _lastCutoffRcaTicket;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        showCortexToast("Technician fix ticket copied to clipboard", "success");
+      }
+    }
+
+    document.addEventListener("keydown", ev => {
+      if (ev.key === "Escape") closeCutoffRcaModal();
+    });
+
     function renderNocAsset(assetName) {
       selectedAssetName = assetName;
       const a = ASSETS.find(x => x.name === assetName) || ASSETS[0];
@@ -4903,9 +5363,12 @@
       const sb = document.getElementById("noc-status-badge");
       sb.textContent = a.status;
       sb.className = "badge badge-" + a.tone;
-      document.getElementById("noc-volt-badge").textContent = `${a.systemVoltage || '24V'} · Cutoff ${a.recommendedCutoff || 'Verified'}`;
+      const rcaDiag = buildCutoffRcaDiagnosis(a);
+      const voltBadgeEl = document.getElementById("noc-volt-badge");
+      voltBadgeEl.textContent = `${rcaDiag.systemVolt} · Target ${rcaDiag.targetCutoff} ↗`;
       const vb = document.getElementById("noc-verdict-badge");
-      vb.textContent = t.verdict ? `Audit: ${t.verdict}` : `Vendor: ${t.vendor || 'Omnicomm'}`;
+      vb.className = `badge ${rcaDiag.badgeCls} badge-clickable`;
+      vb.textContent = rcaDiag.badgeText;
       document.getElementById("noc-meta").textContent = `${a.site} · ${a.assetClass} · Asset ID: ${a.id} · IMEI: ${a.imei || '—'} · Vendor: ${t.vendor || 'Omnicomm'} · Last Seen: ${a.lastSeen || 'Active (Dec 2026)'}`;
 
       // 8 High-Density Telemetry Tiles
@@ -4961,7 +5424,7 @@
         kv("Max Recorded Speed", t.maxSpd ? `${t.maxSpd} km/h` : "—", "mono"),
         kv("Ignition Flips / Day", t.flipsPerDay || "—", "mono"),
         kv("Current Voltage Setup", a.voltageSetup || "—"),
-        kv("Engineering Verdict", t.verdict ? `${t.verdict}${t.reason ? ' — ' + t.reason : ''}` : "Verified Active")
+        kv("Engineering Verdict", `<button type="button" class="trust-link" onclick="openCutoffRcaModal()" style="text-align:right;font-weight:600">${rcaDiag.shortVerdict} · Fix Guide ↗</button>`)
       ].join("");
 
       // Render Asset-Class Drain & Movement Reference Profile Card
