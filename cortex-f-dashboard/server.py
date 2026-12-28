@@ -32,6 +32,7 @@ from core.class_profiles import (  # noqa: E402
     build_class_profile_catalog,
     build_fleet_class_stats,
     resolve_asset_class_profile,
+    sanitize_device_speed_kph,
 )
 from core.iam_db import IAMDatabase  # noqa: E402
 from core.iam_routes import build_iam_router  # noqa: E402
@@ -805,27 +806,59 @@ async def get_raw_packets(
                     "speed": spd_raw,
                 })
             gps_pts.sort(key=lambda x: x["ms"])
-            # Compute speed (km/h) from consecutive GPS points where latestSpeed is null
+            # Resolve equipment class speed ceiling so 1s quarry GPS multipath glitches never masquerade as impossible speeds
+            raw_cls_prof_pre = resolve_asset_class_profile()
+            try:
+                all_om_pre = await _get_omnicomm_assets(authorization)
+                am_pre = next((x for x in all_om_pre if x.get("id") == assetId), None)
+                if am_pre:
+                    raw_cls_prof_pre = resolve_asset_class_profile(
+                        str(am_pre.get("assetClassName") or ""),
+                        str(am_pre.get("name") or ""),
+                        float(am_pre.get("assetCapacity") or 0.0),
+                    )
+            except Exception:
+                pass
+            pkt_max_phys_kph = float(raw_cls_prof_pre.get("maxPhysicalSpeedKph") or 55.0)
+            pkt_glitch_cap = max(12.0, pkt_max_phys_kph * 1.45)
+
+            # Compute true speed (km/h) from consecutive GPS coordinates (distance / dt) using >=5s baseline to smooth 1s jitter
             for i in range(len(gps_pts)):
                 if gps_pts[i]["speed"] is not None:
-                    gps_pts[i]["speed"] = round(gps_pts[i]["speed"], 1)
+                    gps_pts[i]["speed"], _ = sanitize_device_speed_kph(
+                        gps_pts[i]["speed"],
+                        max_physical_kph=pkt_max_phys_kph,
+                    )
                     continue
                 if i == 0:
                     gps_pts[i]["speed"] = 0.0
                     continue
-                prev, cur = gps_pts[i - 1], gps_pts[i]
-                dt_s = (cur["ms"] - prev["ms"]) / 1000.0
-                if (
-                    dt_s >= 2.0
-                    and dt_s <= 600.0
-                    and prev["lat"] is not None
-                    and prev["lon"] is not None
-                    and cur["lat"] is not None
-                    and cur["lon"] is not None
-                ):
+                cur = gps_pts[i]
+                if cur["lat"] is None or cur["lon"] is None:
+                    gps_pts[i]["speed"] = 0.0
+                    continue
+                # Walk back to first point >= 5s earlier (up to 300s) to damp 1s multipath jitter
+                prev = None
+                for j in range(i - 1, max(-1, i - 25), -1):
+                    cand = gps_pts[j]
+                    if cand["lat"] is None or cand["lon"] is None:
+                        continue
+                    dt_c = (cur["ms"] - cand["ms"]) / 1000.0
+                    if dt_c > 300.0:
+                        break
+                    if dt_c >= 5.0:
+                        prev = cand
+                        break
+                    if prev is None and dt_c >= 2.0:
+                        prev = cand
+                if prev is not None:
+                    dt_s = (cur["ms"] - prev["ms"]) / 1000.0
                     dist_m = _haversine_m(prev["lat"], prev["lon"], cur["lat"], cur["lon"])
                     kph = (dist_m / dt_s) * 3.6
-                    gps_pts[i]["speed"] = round(kph if kph <= 110.0 else 0.0, 1)
+                    if (dist_m < 3.5 and kph < 1.8) or kph > pkt_glitch_cap:
+                        gps_pts[i]["speed"] = 0.0
+                    else:
+                        gps_pts[i]["speed"] = round(kph, 1)
                 else:
                     gps_pts[i]["speed"] = 0.0
 
@@ -1803,6 +1836,88 @@ async def _get_beta_geofences(site_ids_csv: str, authorization: str | None = Non
     return items
 
 
+def _compute_latest_gps_speed_from_playback(
+    pb_raw: list[dict],
+    *,
+    ref_epoch: float | None = None,
+    max_physical_kph: float = 55.0,
+) -> float | None:
+    """
+    Compute true live ground speed (km/h) directly from consecutive GPS coordinates (Haversine distance / dt)
+    near ref_epoch (or the latest playback packet), smoothing 1s multipath jitter over an 8..300s baseline.
+    Returns None if insufficient valid GPS points exist.
+    """
+    if not isinstance(pb_raw, list) or len(pb_raw) < 2:
+        return None
+    pts: list[tuple[float, float, float]] = []
+    seen: set[float] = set()
+    for p in pb_raw:
+        if not isinstance(p, dict):
+            continue
+        lat, lon = p.get("latitude"), p.get("longitude")
+        if lat is None or lon is None:
+            continue
+        try:
+            lat_f, lon_f = float(lat), float(lon)
+        except Exception:
+            continue
+        if abs(lat_f) < 0.1 and abs(lon_f) < 0.1:
+            continue
+        dt_u = _parse_iso_utc(p.get("timestamp") or "")
+        if dt_u is None:
+            continue
+        ep = dt_u.timestamp()
+        if ep in seen:
+            continue
+        seen.add(ep)
+        pts.append((ep, lat_f, lon_f))
+    if len(pts) < 2:
+        return None
+    pts.sort(key=lambda x: x[0])
+
+    # Anchor to the packet closest to ref_epoch (within 20 min), else the latest packet
+    anchor_idx = len(pts) - 1
+    if ref_epoch is not None:
+        best_i = min(range(len(pts)), key=lambda idx: abs(pts[idx][0] - ref_epoch))
+        if abs(pts[best_i][0] - ref_epoch) <= 1200.0:
+            anchor_idx = best_i
+        else:
+            return None
+
+    if anchor_idx == 0:
+        return 0.0
+
+    cur_ep, cur_lat, cur_lon = pts[anchor_idx]
+    glitch_cap = max(12.0, float(max_physical_kph) * 1.45)
+
+    # Prefer an 8..300s baseline to eliminate 1-second quarry GPS jitter (fallback to >=2s)
+    prev_cand = None
+    for j in range(anchor_idx - 1, max(-1, anchor_idx - 40), -1):
+        dt_s = cur_ep - pts[j][0]
+        if dt_s > 300.0:
+            break
+        if dt_s >= 8.0:
+            dm = _haversine_m(pts[j][1], pts[j][2], cur_lat, cur_lon)
+            kph = (dm / dt_s) * 3.6
+            if kph <= glitch_cap:
+                if dm < 3.5 and kph < 1.8:
+                    return 0.0
+                return round(min(kph, max_physical_kph), 1)
+            # If a single-packet glitch occurred, keep walking back for a cleaner longer baseline
+            continue
+        if prev_cand is None and dt_s >= 2.0:
+            prev_cand = pts[j]
+
+    if prev_cand is not None:
+        dt_s = cur_ep - prev_cand[0]
+        dm = _haversine_m(prev_cand[1], prev_cand[2], cur_lat, cur_lon)
+        kph = (dm / dt_s) * 3.6
+        if (dm < 3.5 and kph < 1.8) or kph > glitch_cap:
+            return 0.0
+        return round(min(kph, max_physical_kph), 1)
+    return 0.0
+
+
 @app.get("/api/cortex/map-fleet")
 async def get_map_fleet(
     refresh: bool = Query(default=False),
@@ -1871,13 +1986,30 @@ async def get_map_fleet(
                 and abs(float(lat)) > 0.1
                 and abs(float(lon)) > 0.1
             )
-            spd = round(float(loc.get("latestSpeed") or 0.0), 1)
+            raw_spd = round(float(loc.get("latestSpeed") or 0.0), 1)
             vstat = (loc.get("vehicleStatus") or a.get("status") or "OFFLINE").strip().upper()
             ts_str = loc.get("timestamp") or a.get("lastDataReceivedTimestamp") or ""
             dt_utc = _parse_iso_utc(ts_str)
             age_min = round((now_utc - dt_utc).total_seconds() / 60.0, 1) if dt_utc else 99999.0
             reported_today = bool(dt_utc and dt_utc.astimezone(IST_TZ).date() >= (now_ist.date() - timedelta(days=1)))
-            is_moving = has_gps and ((vstat == "ACTIVE" and age_min <= 45) or (spd >= 2.0 and age_min <= 45))
+
+            cls_prof = resolve_asset_class_profile(cls_nm, nm, float(a.get("assetCapacity") or 0.0))
+            max_phys_kph = float(cls_prof.get("maxPhysicalSpeedKph") or 55.0)
+            stat_spd_kph = float(cls_prof.get("stationarySpeedKph") or 2.0)
+            imei_s = str(a.get("imeiNumber") or "").strip()
+            is_cogn = imei_s.isdigit() and len(imei_s) == 10
+
+            # Sanitize raw device latestSpeed immediately (blocks COGN 10x single-digit bug & stale offline speeds)
+            if age_min > 45.0 or vstat in ("NOT_REPORTING", "OFFLINE"):
+                spd, spd_src = 0.0, "stale_zeroed"
+            else:
+                spd, spd_src = sanitize_device_speed_kph(
+                    raw_spd,
+                    max_physical_kph=max_phys_kph,
+                    is_cogn_terminal=is_cogn,
+                )
+
+            is_moving = has_gps and age_min <= 45.0 and ((vstat == "ACTIVE") or (spd >= stat_spd_kph))
             is_tipper = _is_tipper_asset(cls_nm, nm)
             if has_gps:
                 gps_cnt += 1
@@ -1912,6 +2044,10 @@ async def get_map_fleet(
                 "lat": round(float(lat), 6) if has_gps else None,
                 "lon": round(float(lon), 6) if has_gps else None,
                 "speed": spd,
+                "rawDeviceSpeed": raw_spd,
+                "speedSource": spd_src,
+                "maxPhysicalSpeedKph": max_phys_kph,
+                "stationarySpeedKph": stat_spd_kph,
                 "status": vstat,
                 "isMoving": is_moving,
                 "reportedToday": reported_today,
@@ -1921,7 +2057,49 @@ async def get_map_fleet(
                 "insideGeofence": inside_gf,
                 "recentRefuels": refuel_cnt,
                 "recentRefuelL": refuel_vol,
+                "_refEpoch": dt_utc.timestamp() if dt_utc else None,
+                "_pbDate": dt_utc.astimezone(IST_TZ).strftime("%Y-%m-%d") if dt_utc else today_str,
             })
+
+        # Compute TRUE live speed from consecutive GPS coordinates (/map/playback-route, distance / dt)
+        # for active assets with non-zero/suspect device speed (or all active assets on small fleets <= 10 GPS units)
+        verify_candidates = [
+            f for f in fleet
+            if f["hasGps"]
+            and f["status"] not in ("NOT_REPORTING", "OFFLINE")
+            and (f["ageMin"] is not None and f["ageMin"] <= 45.0)
+            and (
+                f["rawDeviceSpeed"] > 0.0
+                or f["speedSource"] != "device"
+                or gps_cnt <= 10
+            )
+        ]
+        verify_candidates.sort(key=lambda x: (0 if x["speedSource"] != "device" else 1, -x["rawDeviceSpeed"]))
+        verify_candidates = verify_candidates[:15]
+
+        if verify_candidates:
+            pb_results = await asyncio.gather(
+                *[_get_raw_playback(f["id"], f["_pbDate"], authorization) for f in verify_candidates],
+                return_exceptions=True,
+            )
+            for f, pb_res in zip(verify_candidates, pb_results):
+                if isinstance(pb_res, list) and len(pb_res) >= 2:
+                    true_kph = _compute_latest_gps_speed_from_playback(
+                        pb_res,
+                        ref_epoch=f["_refEpoch"],
+                        max_physical_kph=f["maxPhysicalSpeedKph"],
+                    )
+                    if true_kph is not None:
+                        f["speed"] = true_kph
+                        f["speedSource"] = "gps_haversine"
+
+        # Clean internal helper keys & recalculate moving_cnt cleanly
+        moving_cnt = 0
+        for f in fleet:
+            f.pop("_refEpoch", None)
+            f.pop("_pbDate", None)
+            if f["isMoving"]:
+                moving_cnt += 1
 
         # Fleet-level recent refuel pins (using live coordinates of each refueled asset as overview;
         # per-asset trip inspector snaps refuels to exact playback timestamp coordinates!)
@@ -2193,7 +2371,11 @@ async def analyze_map_trips(body: MapTripsRequest, auth: AuthContext = Depends(r
         })
     pts.sort(key=lambda x: x["ep"])
 
-    # Compute Haversine speed, distance, and bearing
+    # Compute Haversine speed, distance, and bearing (using class-aware glitch ceiling to reject 1s quarry multipath jumps)
+    trip_cls_prof = resolve_asset_class_profile(asset_class, asset_name, float(asset_info.get("assetCapacity") or 0.0))
+    trip_max_phys_kph = float(trip_cls_prof.get("maxPhysicalSpeedKph") or 55.0)
+    trip_glitch_cap = max(12.0, trip_max_phys_kph * 1.45)
+
     total_dist_m = 0.0
     slow_dist_m = 0.0
     mod_dist_m = 0.0
@@ -2211,8 +2393,8 @@ async def analyze_map_trips(body: MapTripsRequest, auth: AuthContext = Depends(r
             continue
         d_m = _haversine_m(p0["lat"], p0["lon"], p1["lat"], p1["lon"])
         kph = (d_m / dt_s) * 3.6
-        if kph > 75.0:
-            # GPS glitch spike
+        if kph > trip_glitch_cap:
+            # GPS multipath glitch spike above equipment class physical speed limit
             kph = 0.0
             d_m = 0.0
         if d_m < 3.5 and kph < 1.8:

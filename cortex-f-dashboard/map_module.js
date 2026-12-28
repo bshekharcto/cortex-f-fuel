@@ -576,7 +576,16 @@ function renderMapAssets() {
     const bg = getEquipBgColor(a);
     const isSel = a.id === MAP_STATE.selectedAssetId;
     const pulseHtml = a.isMoving ? `<span class="eq-pulse" style="border-color:${bg}"></span>` : "";
-    const speedTag = a.isMoving && a.speed > 0 ? `<span class="eq-spd-tag">${Math.round(a.speed)}</span>` : "";
+    const statLim = Number(a.stationarySpeedKph || 2.0);
+    const actuallyTravelling = a.isMoving && Number(a.speed || 0) >= statLim;
+    const speedTag = actuallyTravelling ? `<span class="eq-spd-tag">${Math.round(a.speed)}</span>` : "";
+    const motionLbl = actuallyTravelling ? "Moving" : (a.isMoving ? "Active (Stationary)" : a.status);
+    const spdSrcNote =
+      a.speedSource === "gps_haversine" && Number(a.rawDeviceSpeed || 0) >= Number(a.speed || 0) + 12
+        ? `<br/><span style="opacity:.68;font-size:10px">GPS-verified speed (raw ${a.rawDeviceSpeed} km/h filtered)</span>`
+        : a.speedSource === "cogn_normalized"
+          ? `<br/><span style="opacity:.68;font-size:10px">COGN 10× speed normalized (raw ${a.rawDeviceSpeed})</span>`
+          : "";
 
     const icon = L.divIcon({
       className: "cortex-eq-marker",
@@ -596,7 +605,7 @@ function renderMapAssets() {
       `<div style="font-family:Inter,sans-serif;font-size:11.5px;line-height:1.35">
         <strong>${a.name}</strong><br/>
         <span style="opacity:.78">${a.assetClass} · ${a.site}</span><br/>
-        <span>${a.isMoving ? "🟢 Moving" : a.status} · ${a.speed} km/h${a.fuelL > 0 ? " · " + a.fuelL + " L" : ""}</span>
+        <span>${a.isMoving ? "🟢 " : ""}${motionLbl} · ${a.speed} km/h${a.fuelL > 0 ? " · " + a.fuelL + " L" : ""}</span>${spdSrcNote}
       </div>`,
       { direction: "top", offset: [0, -16], opacity: 0.96 }
     );

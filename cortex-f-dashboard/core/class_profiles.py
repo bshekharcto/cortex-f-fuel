@@ -45,6 +45,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 4.0,
         "dwellRadiusM": 45.0,
         "activeMoveDistM": 250.0,
+        "maxPhysicalSpeedKph": 55.0,
         "packetSpikeThresholdL": 12.0,
         "rationale": "Hauls on steep mine ramps (15-45 km/h) with ramp slosh; requires >=20 L drop at >=450 L/hr on flat shelf and 45 m dwell radius.",
     },
@@ -65,6 +66,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 3.0,
         "dwellRadiusM": 35.0,
         "activeMoveDistM": 60.0,
+        "maxPhysicalSpeedKph": 15.0,
         "packetSpikeThresholdL": 12.0,
         "rationale": "Pushes short 20-60 m bench passes at steep pitch (high 10m slosh ~26 L); enforces flat pre/post shelf and >=20 L @ >=450 L/hr trigger.",
     },
@@ -85,6 +87,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 2.0,
         "dwellRadiusM": 25.0,
         "activeMoveDistM": 25.0,
+        "maxPhysicalSpeedKph": 8.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Large 900-1,320 L tank digging 99.8% stationary; tolerates up to 60 L/hr peak dig burn while catching >=16 L siphons at >=240 L/hr within 25 m.",
     },
@@ -105,6 +108,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 2.2,
         "dwellRadiusM": 25.0,
         "activeMoveDistM": 30.0,
+        "maxPhysicalSpeedKph": 8.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Works 99.8% stationary within 25 m; filters transient boom/slope tilt dips (>=60% rebound) while triggering on >=15 L sustained drops at >=300 L/hr.",
     },
@@ -125,6 +129,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 2.0,
         "dwellRadiusM": 20.0,
         "activeMoveDistM": 15.0,
+        "maxPhysicalSpeedKph": 6.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Virtually 100% stationary on blast pattern (0% mov); tight 20 m dwell radius and >=15 L @ >=300 L/hr drain detection.",
     },
@@ -145,6 +150,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 3.5,
         "dwellRadiusM": 40.0,
         "activeMoveDistM": 150.0,
+        "maxPhysicalSpeedKph": 40.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Maintains haul roads at 4-20 km/h (17% moving); 40 m dwell radius and >=15 L @ >=350 L/hr flat-shelf trigger.",
     },
@@ -165,6 +171,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 4.0,
         "dwellRadiusM": 45.0,
         "activeMoveDistM": 200.0,
+        "maxPhysicalSpeedKph": 55.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Continuously traverses haul roads (77% moving) with calm fuel tank; >=15 L @ >=300 L/hr trigger and 45 m dwell radius.",
     },
@@ -185,6 +192,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 3.0,
         "dwellRadiusM": 30.0,
         "activeMoveDistM": 50.0,
+        "maxPhysicalSpeedKph": 35.0,
         "packetSpikeThresholdL": 8.0,
         "rationale": "Compact 40-180 L fuel tank with low burn (<10 L/hr) and calm LLS signal; catches smaller >=10 L thefts at >=200 L/hr.",
     },
@@ -205,6 +213,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 3.5,
         "dwellRadiusM": 35.0,
         "activeMoveDistM": 80.0,
+        "maxPhysicalSpeedKph": 32.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Short 40-80 m loading cycles with braking slosh; requires flat shelf with >=15 L drop at >=350 L/hr.",
     },
@@ -225,6 +234,7 @@ BASE_CLASS_PROFILES: dict[str, dict[str, Any]] = {
         "movingSloshSpeedKph": 3.0,
         "dwellRadiusM": 40.0,
         "activeMoveDistM": 100.0,
+        "maxPhysicalSpeedKph": 55.0,
         "packetSpikeThresholdL": 10.0,
         "rationale": "Balanced default thresholds for general off-highway equipment (>=15 L @ >=350 L/hr, 40 m dwell radius).",
     },
@@ -426,3 +436,35 @@ def build_class_profile_catalog(
         )
         for k in order
     ]
+
+
+def sanitize_device_speed_kph(
+    raw_speed_kph: float | None,
+    *,
+    max_physical_kph: float = 55.0,
+    is_cogn_terminal: bool = False,
+) -> tuple[float, str]:
+    """
+    Sanitize upstream /map/asset-locations latestSpeed against the COGN 10x single-digit bug
+    (where 1..9 km/h is stored as 10..90 km/h) and enforce physical equipment class limits.
+    Returns (clean_speed_kph, source_tag).
+    """
+    if raw_speed_kph is None:
+        return 0.0, "device"
+    val = max(0.0, float(raw_speed_kph))
+    if val <= 0.0:
+        return 0.0, "device"
+
+    is_exact_ten_10_90 = (10.0 <= val <= 90.0) and abs(val - round(val / 10.0) * 10.0) < 1e-6
+    # Detect COGN 10x single-digit speed bug:
+    # 1. Exact multiple of 10 in [10..90] that exceeds equipment's physical max speed (e.g. 70 on Excavator, 90 on Tipper)
+    # 2. Exact multiple of 10 >= 20 on a COGN terminal for low-speed tracked classes (Excavator/Drill/Dozer)
+    if is_exact_ten_10_90 and (val > max_physical_kph or (is_cogn_terminal and val >= 20.0 and max_physical_kph <= 15.0)):
+        corrected = round(val / 10.0, 1)
+        return min(corrected, max_physical_kph), "cogn_normalized"
+
+    if val > max_physical_kph * 1.25:
+        return round(min(val, max_physical_kph), 1), "clamped"
+
+    return round(val, 1), "device"
+

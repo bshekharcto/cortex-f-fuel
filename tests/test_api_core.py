@@ -487,3 +487,38 @@ def test_map_trips_strictly_tipper_only_never_runs_for_dozer_or_excavator(tmp_pa
     assert body["autoZones"] == []
     assert body["aiDiscovery"]["status"] == "non-tipper"
     assert body["summary"]["tripCount"] == 0
+
+
+def test_cogn_speed_sanitizer_and_true_gps_haversine_speed():
+    from app.main import _MOD as cortex_server
+    from core.class_profiles import sanitize_device_speed_kph
+
+    # COGN 10x single-digit bug (1..9 -> 10..90) normalized cleanly while real 2-digit speeds stay untouched
+    assert sanitize_device_speed_kph(70.0, max_physical_kph=8.0, is_cogn_terminal=True) == (7.0, "cogn_normalized")
+    assert sanitize_device_speed_kph(90.0, max_physical_kph=55.0, is_cogn_terminal=True) == (9.0, "cogn_normalized")
+    assert sanitize_device_speed_kph(40.0, max_physical_kph=15.0, is_cogn_terminal=True) == (4.0, "cogn_normalized")
+    assert sanitize_device_speed_kph(23.0, max_physical_kph=55.0, is_cogn_terminal=True) == (23.0, "device")
+    assert sanitize_device_speed_kph(32.0, max_physical_kph=55.0, is_cogn_terminal=True) == (32.0, "device")
+
+    # Exact playback coordinates from CAT HYDRAULIC EXCAVATOR -336D2L-4 around 2026-12-28T06:08:02Z (where COGN sent 70.0)
+    exc_pb = [
+        {"timestamp": "2026-12-28T06:07:32Z", "latitude": 25.083060, "longitude": 80.006758},
+        {"timestamp": "2026-12-28T06:08:01Z", "latitude": 25.083070, "longitude": 80.006617},
+        {"timestamp": "2026-12-28T06:08:02Z", "latitude": 25.083065, "longitude": 80.006603},
+    ]
+    ref_ep = cortex_server._parse_iso_utc("2026-12-28T06:08:02Z").timestamp()
+    true_exc_spd = cortex_server._compute_latest_gps_speed_from_playback(
+        exc_pb, ref_epoch=ref_ep, max_physical_kph=8.0
+    )
+    assert true_exc_spd is not None and 1.0 <= true_exc_spd <= 3.0
+
+    # Real hauling tipper (~19.2 km/h) stays accurate
+    tip_pb = [
+        {"timestamp": "2026-12-28T06:22:57Z", "latitude": 20.010320, "longitude": 79.062541},
+        {"timestamp": "2026-12-28T06:23:27Z", "latitude": 20.011763, "longitude": 79.062541},
+    ]
+    ref_tip = cortex_server._parse_iso_utc("2026-12-28T06:23:27Z").timestamp()
+    true_tip_spd = cortex_server._compute_latest_gps_speed_from_playback(
+        tip_pb, ref_epoch=ref_tip, max_physical_kph=55.0
+    )
+    assert true_tip_spd is not None and 17.0 <= true_tip_spd <= 22.0
