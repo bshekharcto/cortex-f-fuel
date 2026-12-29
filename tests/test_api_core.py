@@ -524,47 +524,75 @@ def test_cogn_speed_sanitizer_and_true_gps_haversine_speed():
     assert true_tip_spd is not None and 17.0 <= true_tip_spd <= 22.0
 
 
-def test_pretilt_siphon_detection_and_persistent_live_drain_store(tmp_path):
+def test_prolonged_tilt_reboot_snapback_rejected_and_persistent_live_drain_store(tmp_path):
     from app.main import _MOD as cortex_server
     from core.iam_db import IAMDatabase
 
-    # Modeled on Fortune ID 70531 2026-12-27 13:38..13:54:
-    # Dead-flat 489.7 L -> brief +17.3 L rise to 507.2 L -> sharp plunge to dead-flat 439.5 L (-50.2 L net)
+    # 1. Exact Fortune ID 70531 2026-12-27 13:38..15:30 false alarm (customer confirmed NO 50L removal):
+    #    Pre-drop rise 489.7 -> 507.2 L, drop to 439.5 L, flat for 100 min, then 1-packet reboot snapback to 505.6 L -> MUST BE REJECTED!
     t0 = 1_798_378_695_000  # 2026-12-27 13:38:15 UTC-encoded IST
-    pts = [
+    tilt_reboot_pts = [
         [t0, 489.7],
         [t0 + 60_000, 489.7],
-        [t0 + 120_000, 489.7],
         [t0 + 180_000, 489.9],
-        [t0 + 240_000, 493.3],
         [t0 + 300_000, 498.6],
-        [t0 + 360_000, 504.5],
         [t0 + 420_000, 507.2],
         [t0 + 480_000, 502.4],
         [t0 + 510_000, 470.8],
         [t0 + 540_000, 447.5],
         [t0 + 600_000, 439.5],
-        [t0 + 780_000, 439.6],
         [t0 + 960_000, 439.6],
-        [t0 + 1_140_000, 439.5],
+        [t0 + 1_320_000, 439.5],
+        [t0 + 6_500_000, 438.6],
+        [t0 + 6_592_000, 503.3],  # Single-packet reboot snapback back to ~505 L!
+        [t0 + 6_622_000, 505.6],
     ]
-    found = detect_raw_chart_drains(
-        {"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"canData": pts}},
+    assert detect_raw_chart_drains(
+        {"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"canData": tilt_reboot_pts}},
         [],
         start_date="2026-12-27",
         end_date="2026-12-27",
         asset_meta_by_name={"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"assetClass": "Excavator general", "capacity": 600}},
-    )
-    assert len(found) == 1
-    assert 48.0 <= found[0]["volume"] <= 52.0  # Conservative net loss from 489.7 flat baseline, NOT 67.7 from tilt peak!
+    ) == []
 
-    # Persistent live_detected_drains in IAMDatabase (tenant-isolated + dedups against Beta events)
+    # 2. Even with a flat pre-shelf, a single-packet reboot snapback within 3h back to pre_base is rejected!
+    flat_then_reboot = [
+        [t0, 505.0],
+        [t0 + 60_000, 505.0],
+        [t0 + 120_000, 505.0],
+        [t0 + 150_000, 460.0],
+        [t0 + 180_000, 450.0],
+        [t0 + 420_000, 450.0],
+        [t0 + 660_000, 450.1],
+        [t0 + 900_000, 450.0],
+        [t0 + 4_000_000, 450.0],
+        [t0 + 4_060_000, 504.2],  # Single-packet snapback back to pre_base!
+    ]
+    assert detect_raw_chart_drains(
+        {"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"canData": flat_then_reboot}},
+        [],
+        start_date="2026-12-27",
+        end_date="2026-12-27",
+        asset_meta_by_name={"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"assetClass": "Excavator general", "capacity": 600}},
+    ) == []
+
+    # 3. Persistent live_detected_drains in IAMDatabase (tenant-isolated + dedups against Beta events)
+    real_drain = [{
+        "vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+        "event": "Draining (Live Sensor)",
+        "startTime": "2026-12-27 11:45:15",
+        "endTime": "2026-12-27 11:47:15",
+        "volume": 24.5,
+        "address": "Live LLS Sensor Detection",
+        "classProfileKey": "excavator",
+        "classLabel": "Hydraulic Excavator",
+    }]
     db = IAMDatabase(tmp_path / "drains_test.db")
-    assert db.save_live_drains("FortuneStonesAdmin", found) == 1
+    assert db.save_live_drains("FortuneStonesAdmin", real_drain) == 1
     listed = db.list_live_drains("FortuneStonesAdmin", "2026-12-23", "2026-12-29")
     assert len(listed) == 1
     assert db.list_live_drains("WCLAdmin", "2026-12-23", "2026-12-29") == []
 
     # Deduplicates cleanly when Beta later backfills the same event within +/-20 min
-    beta_backfill = [{"vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", "event": "Draining", "startTime": found[0]["startTime"], "volume": 50.0}]
+    beta_backfill = [{"vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", "event": "Draining", "startTime": "2026-12-27 11:45:15", "volume": 24.5}]
     assert cortex_server._dedup_merge_drains(beta_backfill, listed) == []

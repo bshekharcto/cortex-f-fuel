@@ -263,6 +263,15 @@ class IAMDatabase:
                 except Exception:
                     pass
 
+            # Idempotent cleanup of confirmed non-drain sensor-reboot snapback (Fortune Zaxis 370GI-6 2026-12-27 13:45)
+            try:
+                self._exec(
+                    conn,
+                    "DELETE FROM live_detected_drains WHERE UPPER(vehicle) LIKE '%ZAXIS 370GI-6%' AND start_time LIKE '2026-12-27 13:4%'",
+                )
+            except Exception:
+                pass
+
     def get_cached_geo(self, grid_key: str) -> tuple[str, str] | None:
         with self._conn() as conn:
             row = self._fetchone(conn, "SELECT short_label, full_address FROM geo_cache WHERE grid_key = ?", (grid_key,))
@@ -369,6 +378,16 @@ class IAMDatabase:
                 }
                 for r in rows
             ]
+
+    def delete_live_drains_matching(self, tenant: str, vehicle_substr: str, start_prefix: str) -> int:
+        """Remove a false-positive persisted live drain (e.g. prolonged tilt / sensor reboot snapback)."""
+        with self._conn() as conn:
+            cur = self._exec(
+                conn,
+                "DELETE FROM live_detected_drains WHERE tenant = ? AND UPPER(vehicle) LIKE ? AND start_time LIKE ?",
+                (tenant.strip(), f"%{vehicle_substr.strip().upper()}%", f"{start_prefix.strip()}%"),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0)
 
     def get_missing_location_coords(self, limit: int = 25) -> list[tuple[float, float]]:
         with self._conn() as conn:

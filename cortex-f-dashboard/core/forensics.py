@@ -360,43 +360,20 @@ def detect_raw_chart_drains(
                     best_j = j
 
             if best_j is not None and (v0 - min_v) >= eff_min_loss:
-                # 1. Check pre-drop shelf:
-                #    Mode A (primary): flat pre-drop shelf over previous 10 min (pre_span <= pre_span_max)
-                #    Mode B (pre-tilt high-velocity siphon): e.g. tank tilted/rose briefly right before siphoning
-                #      -> require a dead-flat earlier baseline shelf inside [-18..-3 min] (span <= 2.5 L),
-                #         a rapid plunge >= max(eff_min_rate, 750 L/hr) & >= max(eff_min_loss, 20 L),
-                #         and a dead-flat post-drop shelf (post_span <= 2.5 L) with sustained loss below the earlier shelf!
+                # 1. Require flat pre-drop shelf over previous 10 min (rejects active hauling/digging & pre-drop tilt/probe glitches!)
                 pre_vals = [pts[k][1] for k in range(max(0, i - 30), i + 1) if 0 <= (t0 - pts[k][0]) <= 600_000]
                 if len(pre_vals) < 3:
                     i += 1
                     continue
                 pre_span = max(pre_vals) - min(pre_vals)
                 pre_base = _median(pre_vals)
-                is_pretilt_mode = False
-                ref_base = pre_base
-
                 if pre_span > pre_span_max:
-                    # Look for a calm earlier shelf of >=4 consecutive packets (>=90s) inside [-18..-2.5 min]
-                    early_pts = [pts[k] for k in range(max(0, i - 45), i) if 150_000 <= (t0 - pts[k][0]) <= 1_080_000]
-                    calm_early_base = None
-                    if len(early_pts) >= 4:
-                        for e_idx in range(len(early_pts) - 3):
-                            sub_pts = early_pts[e_idx : e_idx + 4]
-                            if (sub_pts[-1][0] - sub_pts[0][0]) <= 240_000:
-                                sub_vals = [p[1] for p in sub_pts]
-                                if (max(sub_vals) - min(sub_vals)) <= 2.5:
-                                    calm_early_base = _median(sub_vals)
-                    if calm_early_base is None:
-                        i += 1
-                        continue
-                    is_pretilt_mode = True
-                    # Use conservative reference baseline (min of immediate peak & earlier flat shelf) for true net loss
-                    ref_base = min(float(v0), float(calm_early_base))
+                    i += 1
+                    continue
 
                 # Tighten exact start & tail of plunge
                 st_i = i
-                plunge_top = float(v0) if is_pretilt_mode else float(pre_base)
-                while st_i + 1 < best_j and pts[st_i + 1][1] >= plunge_top - 1.5:
+                while st_i + 1 < best_j and pts[st_i + 1][1] >= pre_base - 1.5:
                     st_i += 1
                 t_st = pts[st_i][0]
                 t_en = pts[best_j][0]
@@ -406,13 +383,10 @@ def detect_raw_chart_drains(
                     t_en = pts[best_j][0]
 
                 dur_s = max(30.0, (t_en - t_st) / 1000.0)
-                obs_drop = plunge_top - min_v
+                obs_drop = pre_base - min_v
                 rate_lhr = obs_drop / (dur_s / 3600.0)
-                req_drop = max(eff_min_loss, 20.0) if is_pretilt_mode else eff_min_loss
-                req_rate = max(eff_min_rate, 750.0) if is_pretilt_mode else eff_min_rate
-                req_post_span = min(post_span_max, 2.5) if is_pretilt_mode else post_span_max
 
-                if obs_drop >= req_drop and rate_lhr >= req_rate:
+                if obs_drop >= eff_min_loss and rate_lhr >= eff_min_rate:
                     # 2. Require flat post-drop shelf over next 3..20 min (zero slosh rebound, zero heavy active burn!)
                     post_all = [pts[k][1] for k in range(best_j + 1, n) if 60_000 <= (pts[k][0] - t_en) <= 1_200_000]
                     post_late = [pts[k][1] for k in range(best_j + 1, n) if 180_000 <= (pts[k][0] - t_en) <= 1_200_000]
@@ -420,11 +394,32 @@ def detect_raw_chart_drains(
                         post_span = max(post_late) - min(post_late)
                         settled = _median(post_late)
                         post_peak = max(post_all) if post_all else settled
-                        net_loss = ref_base - settled
+                        net_loss = pre_base - settled
                         med_rec_pct = ((settled - min_v) / max(obs_drop, 1.0)) * 100.0
                         peak_rec_pct = ((post_peak - min_v) / max(obs_drop, 1.0)) * 100.0
 
-                        if post_span <= req_post_span and net_loss >= eff_min_loss and med_rec_pct < 25.0 and peak_rec_pct < 30.0:
+                        # 3. Long-horizon (up to 3h) single-packet sensor-reboot / prolonged-tilt snapback guard:
+                        #    If the reading stays flat and then snaps back in a SINGLE jump (<=120s) right to pre_base (+/-5 L),
+                        #    that is a probe power-cycle / excavator moving off a slope — NOT a drain + refuel.
+                        is_reboot_snapback = False
+                        for k in range(best_j + 1, n - 1):
+                            dt_from_en = pts[k][0] - t_en
+                            if dt_from_en > 10_800_000:  # 3 hours
+                                break
+                            if dt_from_en >= 180_000:
+                                step_dt = (pts[k + 1][0] - pts[k][0]) / 1000.0
+                                step_jump = pts[k + 1][1] - pts[k][1]
+                                if step_dt <= 120.0 and step_jump >= (net_loss * 0.8) and abs(pts[k + 1][1] - pre_base) <= 5.0:
+                                    is_reboot_snapback = True
+                                    break
+
+                        if (
+                            not is_reboot_snapback
+                            and post_span <= post_span_max
+                            and net_loss >= eff_min_loss
+                            and med_rec_pct < 25.0
+                            and peak_rec_pct < 30.0
+                        ):
                             s0 = datetime.fromtimestamp(t_st / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                             s1 = datetime.fromtimestamp(max(t_en, t_st + 30_000) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                             d_iso = s0[:10]
