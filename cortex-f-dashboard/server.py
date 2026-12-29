@@ -4030,6 +4030,11 @@ async def save_drain_case_review(body: DrainCaseReviewRequest, auth: AuthContext
             "reviewedAtIst": datetime.now(IST_TZ).strftime("%d %b %Y · %H:%M IST"),
         },
     )
+    if body.status == "FALSE_ALARM_SLOSH":
+        try:
+            IAM_DB.delete_live_drains_matching(auth.tenant, body.assetName.strip(), body.startTime.strip()[:16])
+        except Exception:
+            pass
     return {"review": saved}
 
 

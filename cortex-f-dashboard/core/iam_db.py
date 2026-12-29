@@ -264,13 +264,12 @@ class IAMDatabase:
                     pass
 
             # Idempotent cleanup of confirmed non-drain sensor-reboot snapback (Fortune Zaxis 370GI-6 2026-12-27 13:45)
-            try:
-                self._exec(
-                    conn,
-                    "DELETE FROM live_detected_drains WHERE UPPER(vehicle) LIKE '%ZAXIS 370GI-6%' AND start_time LIKE '2026-12-27 13:4%'",
-                )
-            except Exception:
-                pass
+            # Always pass LIKE patterns via '?' parameters so psycopg never treats '%' as a format placeholder!
+            self._exec(
+                conn,
+                "DELETE FROM live_detected_drains WHERE UPPER(vehicle) LIKE ? AND start_time LIKE ?",
+                ("%ZAXIS 370GI-6%", "2026-12-27 13:4%"),
+            )
 
     def get_cached_geo(self, grid_key: str) -> tuple[str, str] | None:
         with self._conn() as conn:
