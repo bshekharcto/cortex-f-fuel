@@ -224,6 +224,23 @@ class IAMDatabase:
                 updated_at {flt} NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS live_detected_drains (
+                drain_key TEXT PRIMARY KEY,
+                tenant TEXT NOT NULL,
+                vehicle TEXT NOT NULL,
+                event TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                date_iso TEXT NOT NULL,
+                volume_l {flt} NOT NULL,
+                address TEXT NOT NULL,
+                class_profile_key TEXT,
+                class_label TEXT,
+                detected_at {flt} NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_live_drains_tenant_date ON live_detected_drains(tenant, date_iso)",
             "CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_sessions_customer_status ON sessions(customer_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_page_visits_sid ON page_visits(sid)",
@@ -272,6 +289,86 @@ class IAMDatabase:
                     "INSERT OR REPLACE INTO geo_cache (grid_key, short_label, full_address, updated_at) VALUES (?, ?, ?, ?)",
                     (grid_key, short_label[:160], full_address[:260], now),
                 )
+
+    def save_live_drains(self, tenant: str, drains: list[dict[str, Any]]) -> int:
+        """Persist raw-LLS live-detected drains (Neon Postgres / SQLite) so unsynced drains never vanish when dates roll forward."""
+        if not tenant or not drains:
+            return 0
+        now = _now_ts()
+        saved = 0
+        with self._conn() as conn:
+            for d in drains:
+                if not isinstance(d, dict):
+                    continue
+                veh = str(d.get("vehicle") or "").strip()
+                st = str(d.get("startTime") or "").strip()[:19]
+                en = str(d.get("endTime") or st).strip()[:19]
+                vol = round(abs(float(d.get("volume") or 0.0)), 1)
+                if not veh or len(st) < 10 or vol <= 0:
+                    continue
+                d_iso = st[:10]
+                d_key = f"{tenant.strip().lower()}|{veh.upper()}|{st[:16]}"
+                ev_lbl = str(d.get("event") or "Draining (Live Sensor)")[:80]
+                addr = str(d.get("address") or "Live LLS Sensor Detection")[:200]
+                cpk = str(d.get("classProfileKey") or "")[:40]
+                cpl = str(d.get("classLabel") or "")[:80]
+                if self.is_postgres:
+                    self._exec(
+                        conn,
+                        """
+                        INSERT INTO live_detected_drains
+                            (drain_key, tenant, vehicle, event, start_time, end_time, date_iso, volume_l, address, class_profile_key, class_label, detected_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (drain_key) DO UPDATE SET
+                            end_time = EXCLUDED.end_time,
+                            volume_l = EXCLUDED.volume_l,
+                            class_profile_key = EXCLUDED.class_profile_key,
+                            class_label = EXCLUDED.class_label
+                        """,
+                        (d_key, tenant.strip(), veh, ev_lbl, st, en, d_iso, vol, addr, cpk, cpl, now),
+                    )
+                else:
+                    self._exec(
+                        conn,
+                        """
+                        INSERT OR REPLACE INTO live_detected_drains
+                            (drain_key, tenant, vehicle, event, start_time, end_time, date_iso, volume_l, address, class_profile_key, class_label, detected_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (d_key, tenant.strip(), veh, ev_lbl, st, en, d_iso, vol, addr, cpk, cpl, now),
+                    )
+                saved += 1
+        return saved
+
+    def list_live_drains(self, tenant: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
+        """Return persisted live-detected drains for a tenant within [start_date, end_date]."""
+        if not tenant:
+            return []
+        with self._conn() as conn:
+            rows = self._fetchall(
+                conn,
+                """
+                SELECT vehicle, event, start_time, end_time, volume_l, address, class_profile_key, class_label
+                FROM live_detected_drains
+                WHERE tenant = ? AND date_iso >= ? AND date_iso <= ?
+                ORDER BY start_time DESC
+                """,
+                (tenant.strip(), start_date[:10], end_date[:10]),
+            )
+            return [
+                {
+                    "vehicle": r["vehicle"],
+                    "event": r["event"],
+                    "startTime": r["start_time"],
+                    "endTime": r["end_time"],
+                    "volume": round(float(r["volume_l"] or 0.0), 1),
+                    "address": r["address"] or "Live LLS Sensor Detection",
+                    "source": "cortex_live_lls",
+                    "classProfileKey": r["class_profile_key"] or "",
+                    "classLabel": r["class_label"] or "",
+                }
+                for r in rows
+            ]
 
     def get_missing_location_coords(self, limit: int = 25) -> list[tuple[float, float]]:
         with self._conn() as conn:

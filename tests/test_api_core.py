@@ -522,3 +522,49 @@ def test_cogn_speed_sanitizer_and_true_gps_haversine_speed():
         tip_pb, ref_epoch=ref_tip, max_physical_kph=55.0
     )
     assert true_tip_spd is not None and 17.0 <= true_tip_spd <= 22.0
+
+
+def test_pretilt_siphon_detection_and_persistent_live_drain_store(tmp_path):
+    from app.main import _MOD as cortex_server
+    from core.iam_db import IAMDatabase
+
+    # Modeled on Fortune ID 70531 2026-12-27 13:38..13:54:
+    # Dead-flat 489.7 L -> brief +17.3 L rise to 507.2 L -> sharp plunge to dead-flat 439.5 L (-50.2 L net)
+    t0 = 1_798_378_695_000  # 2026-12-27 13:38:15 UTC-encoded IST
+    pts = [
+        [t0, 489.7],
+        [t0 + 60_000, 489.7],
+        [t0 + 120_000, 489.7],
+        [t0 + 180_000, 489.9],
+        [t0 + 240_000, 493.3],
+        [t0 + 300_000, 498.6],
+        [t0 + 360_000, 504.5],
+        [t0 + 420_000, 507.2],
+        [t0 + 480_000, 502.4],
+        [t0 + 510_000, 470.8],
+        [t0 + 540_000, 447.5],
+        [t0 + 600_000, 439.5],
+        [t0 + 780_000, 439.6],
+        [t0 + 960_000, 439.6],
+        [t0 + 1_140_000, 439.5],
+    ]
+    found = detect_raw_chart_drains(
+        {"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"canData": pts}},
+        [],
+        start_date="2026-12-27",
+        end_date="2026-12-27",
+        asset_meta_by_name={"HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {"assetClass": "Excavator general", "capacity": 600}},
+    )
+    assert len(found) == 1
+    assert 48.0 <= found[0]["volume"] <= 52.0  # Conservative net loss from 489.7 flat baseline, NOT 67.7 from tilt peak!
+
+    # Persistent live_detected_drains in IAMDatabase (tenant-isolated + dedups against Beta events)
+    db = IAMDatabase(tmp_path / "drains_test.db")
+    assert db.save_live_drains("FortuneStonesAdmin", found) == 1
+    listed = db.list_live_drains("FortuneStonesAdmin", "2026-12-23", "2026-12-29")
+    assert len(listed) == 1
+    assert db.list_live_drains("WCLAdmin", "2026-12-23", "2026-12-29") == []
+
+    # Deduplicates cleanly when Beta later backfills the same event within +/-20 min
+    beta_backfill = [{"vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", "event": "Draining", "startTime": found[0]["startTime"], "volume": 50.0}]
+    assert cortex_server._dedup_merge_drains(beta_backfill, listed) == []
