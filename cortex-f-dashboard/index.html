@@ -5390,11 +5390,13 @@
 
       const maxSpdVal = (hasLive && _hasVal(liveSm.maxSpeedKph))
         ? liveSm.maxSpeedKph
-        : (_hasVal(t.maxSpd) ? t.maxSpd : null);
+        : (_hasVal(t.maxSpd) ? t.maxSpd : (_hasVal(t.liveSpeedKph) ? t.liveSpeedKph : null));
       const maxSpdTxt = _hasVal(maxSpdVal)
         ? `${Number(maxSpdVal).toFixed(1)} km/h`
         : (isHydrating ? "Syncing…" : "—");
-      const maxSpdSrcTag = (hasLive && _hasVal(liveSm.maxSpeedKph)) ? " · GPS" : "";
+      const maxSpdSrcTag = (hasLive && _hasVal(liveSm.maxSpeedKph))
+        ? " · GPS"
+        : (!_hasVal(t.maxSpd) && _hasVal(t.liveSpeedKph) ? " · Live" : "");
 
       const pctStatusAVal = (hasLive && _hasVal(liveSm.pctStatusA))
         ? liveSm.pctStatusA
@@ -5421,7 +5423,9 @@
         ? `Status A: ${pctStatusAVal}%${hasLive && _hasVal(liveSm.gpsMatchedPct) ? ` · ${liveSm.gpsMatchedPct}% GPS` : ""}`
         : (_hasVal(statusAParkVal)
             ? `Status A: ${statusAParkVal}% parked`
-            : (hasLive ? `GPS Sync: ${liveSm.gpsMatchedPct}% (${liveSm.totalGpsPackets} pts)` : (isHydrating ? "Loading live GPS…" : "No GPS status")));
+            : (_hasVal(t.liveStatus)
+                ? `Live Status: ${t.liveStatus} (${t.liveStatus === "A" ? "Active" : "Parked"})${isHydrating ? " · Syncing %…" : ""}`
+                : (hasLive ? `GPS Sync: ${liveSm.gpsMatchedPct}% (${liveSm.totalGpsPackets} pts)` : (isHydrating ? "Loading live GPS…" : "No GPS status"))));
 
       // Update header Last Seen with exact live packet timestamp when available
       const liveLastSeen = (hasLive && liveSm.lastTs) ? `${liveSm.lastTs.slice(0, 16)} IST` : (a.lastSeen || "Live Telemetry");
@@ -5503,8 +5507,9 @@
     }
 
     function renderNocAsset(assetName) {
-      selectedAssetName = assetName;
       const a = ASSETS.find(x => x.name === assetName) || ASSETS[0];
+      if (!a) return;
+      selectedAssetName = a.name;
       const t = a.telemetry || {};
       renderNocRail();
 

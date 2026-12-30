@@ -336,7 +336,7 @@ async def get_wcl_fuel(
                     rows.extend(r)
             return rows
 
-        summary_res, daily_res, mileage_res, events_res, report_res = await asyncio.gather(
+        summary_res, daily_res, mileage_res, events_res, report_res, locs_res = await asyncio.gather(
             client.request(
                 "POST",
                 "/omnicomm/dashboard-summary",
@@ -362,6 +362,11 @@ async def get_wcl_fuel(
                 json_body={"startDate": start_s, "endDate": end_s},
                 incoming_auth=authorization,
             ),
+            client.request(
+                "GET",
+                "/map/asset-locations",
+                incoming_auth=authorization,
+            ),
             return_exceptions=True,
         )
 
@@ -378,12 +383,15 @@ async def get_wcl_fuel(
                 raise res_obj
             if isinstance(res_obj, Exception):
                 warnings.append(f"{label} unavailable")
+        if isinstance(locs_res, HTTPException) and locs_res.status_code == 401:
+            raise locs_res
 
         summary_rows = summary_res if isinstance(summary_res, list) else []
         daily_rows = daily_res if isinstance(daily_res, list) else []
         mileage_rows_raw = mileage_res if isinstance(mileage_res, list) else []
         fuel_events_raw = events_res if isinstance(events_res, list) else []
         consumption_report_raw = report_res if isinstance(report_res, dict) else {}
+        asset_locations_map = locs_res if isinstance(locs_res, dict) else {}
 
         # Strictly enforce [start_s, end_s] across every series so 1D stays 1 day and 7D stays 7 days
         def _in_range_date(d_str: str) -> bool:
@@ -546,6 +554,28 @@ async def get_wcl_fuel(
                 float(s.get("currentFuelLevel") or 0),
             )
             drain_prof = resolve_asset_class_profile(cls_name, nm, tank_est, fleet_class_stats)
+            loc_entry = asset_locations_map.get(str(a.get("id") or ""))
+            if not isinstance(loc_entry, dict):
+                loc_entry = {}
+            raw_loc_status = str(loc_entry.get("vehicleStatus") or "").strip().upper()
+            live_status_code = (
+                "A" if raw_loc_status in ("A", "ACTIVE", "MOVING", "RUNNING", "ONLINE")
+                else ("N" if raw_loc_status in ("N", "INACTIVE", "PARKED", "STOPPED", "IDLE", "OFFLINE") else "")
+            )
+            live_spd_kph = None
+            if loc_entry.get("latestSpeed") is not None:
+                try:
+                    live_spd_kph, _ = sanitize_device_speed_kph(
+                        float(loc_entry.get("latestSpeed")),
+                        max_physical_kph=float(drain_prof.get("maxPhysicalSpeedKph") or 55.0),
+                    )
+                except Exception:
+                    live_spd_kph = None
+            loc_last_seen = ""
+            if loc_entry.get("timestamp"):
+                dt_loc_u = _parse_iso_utc(str(loc_entry.get("timestamp")))
+                if dt_loc_u is not None:
+                    loc_last_seen = dt_loc_u.astimezone(IST_TZ).strftime("%Y-%m-%d %H:%M IST")
             merged_assets.append({
                 "id": a.get("id"),
                 "name": nm,
@@ -572,7 +602,7 @@ async def get_wcl_fuel(
                 "whereToSet": cm.get("Where to Set", ""),
                 "voltageSetup": cm.get("Current Setup (Inferred)", ""),
                 "recommendedCutoff": cm.get("Set Cutoff To", ""),
-                "lastSeen": lt.get("lastSeen") or cm.get("Last Seen", ""),
+                "lastSeen": lt.get("lastSeen") or loc_last_seen or cm.get("Last Seen", ""),
                 "telemetry": {
                     "vendor": r10.get("vendor") or r7s.get("vendor") or r365.get("vendor") or "Omnicomm",
                     "packetSource": pkt_source,
@@ -584,6 +614,8 @@ async def get_wcl_fuel(
                     "auditRows7d": audit_rows,
                     "auditActiveDays7d": audit_act_days,
                     "auditFlipsPerDay": audit_flips,
+                    "liveStatus": live_status_code,
+                    "liveSpeedKph": live_spd_kph,
                     "minV": r7s.get("min_v") or "",
                     "maxV": r7s.get("max_v") or "",
                     "restVBand": r7v.get("resting_v_p10_p95") or r10.get("rest_v_p10_p95") or r365.get("rest_v") or "",

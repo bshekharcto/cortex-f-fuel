@@ -660,6 +660,16 @@ def test_live_telemetry_packets_and_gps_health_non_wcl_tenant(tmp_path, monkeypa
                     ],
                 }
             }
+        if path == "/map/asset-locations":
+            return {
+                "70531": {
+                    "timestamp": f"{today_s} 03:30:00.000000000",
+                    "latitude": 25.0834,
+                    "longitude": 80.0050,
+                    "vehicleStatus": "ACTIVE",
+                    "latestSpeed": 4.2,
+                }
+            }
         if path == "/map/playback-route":
             # 4 GPS points (2 parked Status N, 2 moving Status A) in UTC (IST - 5h30m)
             return [
@@ -683,6 +693,8 @@ def test_live_telemetry_packets_and_gps_health_non_wcl_tenant(tmp_path, monkeypa
     assert t0["activeDays7d"] == 1
     assert t0["spanHours"] == 1.0
     assert t0["flipsPerDay"] == 3.0
+    assert t0["liveStatus"] == "A"
+    assert t0["liveSpeedKph"] == 4.2
 
     r_pkts = tc.get(f"/api/cortex/raw-packets?assetId=70531&startDate={today_s}&endDate={today_s}&refresh=1", headers=hdr)
     assert r_pkts.status_code == 200
