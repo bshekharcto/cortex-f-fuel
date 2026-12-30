@@ -151,6 +151,97 @@ def smart_downsample(pts: list, max_pts: int = 240) -> list:
     return [pts[i] for i in sorted(keep)]
 
 
+def _analyze_probe_ceiling(
+    all_can_pts: list[tuple[int, float]],
+    win_can_pts: list[tuple[int, float]],
+    refuel_end_ms_list: list[int],
+    engine_on_sec: float = 0.0,
+    total_consumed_l: float = 0.0,
+) -> tuple[dict | None, set[int]]:
+    """
+    Detect top-of-probe / calibration-table ceiling saturation (N=4095 hard cap, e.g., 600.0 L
+    on CAT 336D2L-4) without false-triggering on normal overnight parking or non-clipped fills.
+    Returns (probe_ceiling_summary_or_None, set_of_clipped_refuel_end_ms).
+    """
+    if len(all_can_pts) < 6 or not win_can_pts:
+        return None, set()
+
+    max_l = max(v for _, v in all_can_pts)
+    if max_l < 80.0:
+        return None, set()
+
+    is_round_cap = abs(max_l - round(max_l)) <= 0.2
+
+    def _longest_flat_at_cap(pts: list[tuple[int, float]]) -> tuple[int, float]:
+        best_n, best_m = 0, 0.0
+        st_ms, cnt = None, 0
+        for ts_ms, val in pts:
+            if val >= max_l - 0.2:
+                if st_ms is None:
+                    st_ms = ts_ms
+                    cnt = 1
+                else:
+                    cnt += 1
+                dur = (ts_ms - st_ms) / 60_000.0
+                if cnt > best_n or (cnt == best_n and dur > best_m):
+                    best_n, best_m = cnt, dur
+            else:
+                st_ms, cnt = None, 0
+        return best_n, best_m
+
+    # 1. Check each Refuel event in the active window: did it drive fuel into max_l and flatline?
+    clipped_ends: set[int] = set()
+    for end_ms in refuel_end_ms_list:
+        post_pts = [
+            (ts, v) for ts, v in all_can_pts
+            if (end_ms - 120_000) <= ts <= (end_ms + 30 * 60_000)
+        ]
+        if not post_pts:
+            continue
+        post_max = max(v for _, v in post_pts)
+        if post_max < max_l - 0.5:
+            continue
+        flat_n, flat_m = _longest_flat_at_cap(post_pts)
+        # Either >=3 consecutive packets (>=1.5m) flat at a whole-litre calibration cap, or >=15m flat plateau
+        if (flat_n >= 3 and flat_m >= 1.5 and is_round_cap) or (flat_n >= 6 and flat_m >= 15.0):
+            clipped_ends.add(end_ms)
+
+    # 2. Check whether the tank is STILL pinned flat at max_l at the tail of the active window
+    tail_pts = 0
+    tail_start_ms = None
+    tail_end_ms = win_can_pts[-1][0]
+    for ts_ms, val in reversed(win_can_pts):
+        if val >= max_l - 0.2:
+            tail_pts += 1
+            tail_start_ms = ts_ms
+        else:
+            break
+    tail_min = ((tail_end_ms - tail_start_ms) / 60_000.0) if (tail_start_ms is not None and tail_pts >= 2) else 0.0
+    # Guard against flagging normal overnight parking: require either a clipped refuel OR >=30m Engine ON with <=1 L burn
+    zero_burn_while_on = (engine_on_sec >= 1800 and total_consumed_l <= 1.0 and is_round_cap)
+    is_pinned_now = bool(tail_pts >= 6 and tail_min >= 10.0 and (clipped_ends or zero_burn_while_on))
+
+    if not clipped_ends and not is_pinned_now:
+        return None, set()
+
+    ceil_r = round(max_l, 1)
+    cap_txt = f"{ceil_r:.0f} L" if abs(ceil_r - round(ceil_r)) < 0.05 else f"{ceil_r:.1f} L"
+    note = (
+        f"Tank reached its calibrated sensor ceiling ({cap_txt} / N=4095). "
+        f"Diesel filled above {cap_txt} sits in the upper tank dome / filler neck above the probe, "
+        f"so bowser receipts for brim fills can read ~10–20 L higher and burn reads 0 L until level drops below {cap_txt}. "
+        f"Operational control: stop refueling ~15–20 L below brim (or fill below 80% tank) for exact single-fill matching."
+    )
+    return {
+        "ceilingL": ceil_r,
+        "ceilingLabel": cap_txt,
+        "isPinnedNow": is_pinned_now,
+        "pinnedMinutes": round(tail_min, 1) if is_pinned_now else 0.0,
+        "clippedRefuelCount": len(clipped_ends),
+        "note": note,
+    }, clipped_ends
+
+
 def extract_ign_transitions(ign_pts: list) -> list:
     if not ign_pts:
         return []
@@ -422,6 +513,8 @@ async def get_wcl_fuel(
             ts_ev = (ev.get("startTime") or ev.get("endTime") or "").strip()
             if ts_ev and not _in_range_date(ts_ev):
                 continue
+            if ev.get("vehicle") is not None:
+                ev = {**ev, "vehicle": str(ev.get("vehicle") or "").strip()}
             fuel_events.append(ev)
 
         sum_by_name = {(s.get("assetName") or "").strip(): s for s in summary_rows if s.get("assetName")}
@@ -461,6 +554,8 @@ async def get_wcl_fuel(
         win_start_ms = int(datetime.strptime(f"{start_s} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
         win_end_ms = int(datetime.strptime(f"{end_s} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
         live_telem_by_key: dict[str, dict] = {}
+        live_all_can_by_key: dict[str, list[tuple[int, float]]] = {}
+        live_win_can_by_key: dict[str, list[tuple[int, float]]] = {}
         if isinstance(live_cd, dict):
             for cd_name, cd_entry in live_cd.items():
                 if not isinstance(cd_entry, dict):
@@ -468,17 +563,22 @@ async def get_wcl_fuel(
                 ck_up = str(cd_name or "").strip().upper()
                 if not ck_up:
                     continue
-                can_pts = [
-                    (int(float(p[0])), float(p[1]))
-                    for p in (cd_entry.get("canData") or [])
-                    if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
-                ]
+                all_can = sorted(
+                    [
+                        (int(float(p[0])), float(p[1]))
+                        for p in (cd_entry.get("canData") or [])
+                        if isinstance(p, (list, tuple)) and len(p) >= 2 and float(p[1]) > 0.0
+                    ],
+                    key=lambda x: x[0],
+                )
+                can_pts = [p for p in all_can if win_start_ms <= p[0] <= win_end_ms]
+                live_all_can_by_key[ck_up] = all_can
+                live_win_can_by_key[ck_up] = can_pts
                 ign_pts = [
                     (int(float(p[0])), int(float(p[1]) > 0))
                     for p in (cd_entry.get("ignitionData") or [])
                     if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
                 ]
-                can_pts.sort(key=lambda x: x[0])
                 ign_pts.sort(key=lambda x: x[0])
                 day_set = {
                     datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -501,9 +601,26 @@ async def get_wcl_fuel(
                     "lastSeen": last_ts_str,
                 }
 
+        # Pre-index refuel event end timestamps (IST wall-clock ms) per asset for probe-ceiling detection
+        refuel_end_ms_by_key: dict[str, list[int]] = {}
+        for ev in fuel_events:
+            if not str(ev.get("event") or "").strip().lower().startswith("refuel"):
+                continue
+            vk_e = str(ev.get("vehicle") or "").strip().upper()
+            ts_e = (ev.get("endTime") or ev.get("startTime") or "").strip()[:19]
+            if vk_e and ts_e:
+                try:
+                    ms_e = int(datetime.strptime(ts_e, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+                    refuel_end_ms_by_key.setdefault(vk_e, []).append(ms_e)
+                except Exception:
+                    pass
+
         consumption_report = {}
         for asset_k, rows in consumption_report_raw.items():
             if not isinstance(rows, list):
+                continue
+            clean_k = str(asset_k or "").strip()
+            if not clean_k:
                 continue
             kept = []
             for r in rows:
@@ -511,7 +628,13 @@ async def get_wcl_fuel(
                     continue
                 if r.get("recordType") == "TOTAL" or not r.get("date") or _in_range_date(str(r.get("date"))):
                     kept.append(r)
-            consumption_report[asset_k] = kept
+            if clean_k in consumption_report:
+                consumption_report[clean_k].extend(kept)
+            else:
+                consumption_report[clean_k] = kept
+
+        probe_ceiling_by_key: dict[str, dict] = {}
+        clipped_refuel_ends_by_key: dict[str, set[int]] = {}
 
         merged_assets = []
         for a in assets:
@@ -554,6 +677,17 @@ async def get_wcl_fuel(
                 float(s.get("currentFuelLevel") or 0),
             )
             drain_prof = resolve_asset_class_profile(cls_name, nm, tank_est, fleet_class_stats)
+            p_ceil, clipped_ends = _analyze_probe_ceiling(
+                live_all_can_by_key.get(k, []),
+                live_win_can_by_key.get(k, []),
+                refuel_end_ms_by_key.get(k, []),
+                engine_on_sec=float(s.get("engineOnTime") or 0),
+                total_consumed_l=float(s.get("totalFuelConsumption") or 0),
+            )
+            if p_ceil:
+                probe_ceiling_by_key[k] = p_ceil
+            if clipped_ends:
+                clipped_refuel_ends_by_key[k] = clipped_ends
             loc_entry = asset_locations_map.get(str(a.get("id") or ""))
             if not isinstance(loc_entry, dict):
                 loc_entry = {}
@@ -583,6 +717,7 @@ async def get_wcl_fuel(
                 "assetClass": cls_name,
                 "capacity": a.get("assetCapacity") or 0,
                 "drainProfile": drain_prof,
+                "probeCeiling": p_ceil,
                 "isFuelSensorInstalled": bool(a.get("isFuelSensorInstalled")),
                 "initialFuelLevel": round(float(s.get("initialFuelLevel") or 0), 1),
                 "currentFuelLevel": round(float(s.get("currentFuelLevel") or 0), 1),
@@ -681,6 +816,29 @@ async def get_wcl_fuel(
             addr_parts = [p.strip() for p in addr_raw.split(",") if p.strip() and not p.strip().isdigit() and p.strip().lower() != "india"]
             short_loc = ", ".join(addr_parts[:3]) if addr_parts else (am.get("site") or "Site")
 
+            # Check if this refuel hit the asset's sensor calibration ceiling (e.g., 600.0 L / N=4095)
+            ev_end_ms = None
+            ts_end_str = (en_s or st_s)[:19]
+            if ts_end_str:
+                try:
+                    ev_end_ms = int(datetime.strptime(ts_end_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+                except Exception:
+                    ev_end_ms = None
+            pc_info = probe_ceiling_by_key.get(vk)
+            is_clipped = bool(ev_end_ms is not None and ev_end_ms in clipped_refuel_ends_by_key.get(vk, set()))
+            ceil_l = pc_info["ceilingL"] if (is_clipped and pc_info) else None
+            ceil_lbl = pc_info["ceilingLabel"] if (is_clipped and pc_info) else ""
+            ceil_short_note = (
+                f"Reached sensor max ({ceil_lbl} / N=4095) — brim fuel above {ceil_lbl} sits in upper neck (bowser fill may read ~10–20 L higher; burn reads 0 L until tank drops below {ceil_lbl})."
+                if is_clipped and ceil_lbl
+                else ""
+            )
+            if is_clipped:
+                ev["ceilingClipped"] = True
+                ev["ceilingL"] = ceil_l
+                ev["ceilingLabel"] = ceil_lbl
+                ev["ceilingNote"] = ceil_short_note
+
             refuel_log.append({
                 "assetId": am.get("id"),
                 "vehicle": am.get("name") or veh,
@@ -699,6 +857,10 @@ async def get_wcl_fuel(
                 "consumedL": am.get("totalFuelConsumption", 0),
                 "address": addr_raw,
                 "shortLocation": short_loc,
+                "ceilingClipped": is_clipped,
+                "ceilingL": ceil_l,
+                "ceilingLabel": ceil_lbl,
+                "ceilingNote": ceil_short_note,
             })
 
         refuel_log.sort(key=lambda x: x["startTime"], reverse=True)

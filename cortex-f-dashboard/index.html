@@ -794,6 +794,41 @@
       background: var(--cx-primary-soft); font-weight: 600; color: var(--cx-text-strong);
     }
 
+    /* Sensor Max-Cap / Brim-Fill Customer Operational Note */
+    .cap-note-banner {
+      display: flex; align-items: flex-start; gap: 11px;
+      padding: 11px 14px; border-radius: 10px;
+      border: 1px solid rgba(217, 119, 6, 0.28);
+      background: rgba(217, 119, 6, 0.06);
+      color: var(--cx-text);
+      font-size: 12px; line-height: 1.48;
+    }
+    body.cx-scope-dark .cap-note-banner {
+      border-color: rgba(245, 158, 11, 0.32);
+      background: rgba(245, 158, 11, 0.09);
+    }
+    .cap-note-ico {
+      flex-shrink: 0; width: 24px; height: 24px; border-radius: 7px;
+      background: rgba(217, 119, 6, 0.14); color: var(--cx-orange);
+      display: inline-flex; align-items: center; justify-content: center;
+      margin-top: 1px;
+    }
+    .cap-note-title {
+      font-size: 12.5px; font-weight: 700; color: var(--cx-text-strong);
+      display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+      margin-bottom: 3px;
+    }
+    .rfp-cap-note {
+      margin-top: 4px; padding: 4px 8px; border-radius: 6px;
+      background: rgba(217, 119, 6, 0.07);
+      border-left: 2.5px solid var(--cx-orange);
+      font-size: 10.5px; line-height: 1.38; color: var(--cx-text-muted);
+      white-space: normal; max-width: 440px;
+    }
+    body.cx-scope-dark .rfp-cap-note {
+      background: rgba(245, 158, 11, 0.11);
+    }
+
     /* Clickable Diagnostic Audit Badge & Cutoff RCA Modal */
     .badge-clickable {
       cursor: pointer;
@@ -2226,6 +2261,9 @@
               <!-- 8 High-Density Live Sensor Telemetry Tiles -->
               <div class="noc-kpi-grid" id="noc-kpis"></div>
 
+              <!-- Sensor Max-Cap / Brim-Fill Operational Control Note (Shown only when tank hits calibrated N=4095 ceiling) -->
+              <div id="noc-ceiling-banner" style="display:none"></div>
+
               <!-- 3-Column Raw Equipment Sensor Specification Matrix (24+ live fields visible at once) -->
               <div class="noc-spec-grid">
                 <div class="cx-card" style="padding:14px 16px">
@@ -3223,16 +3261,19 @@
         const defaultTarget = mpts.length ? Number(mpts[0].defaultMileage || 0) : 0;
         const onHrs = a.engineOnSec / 3600;
         const idleHrs = a.engineIdleSec / 3600;
-        const isDrift = a.totalFuelConsumption < -0.5;
+        const pc = a.probeCeiling || null;
+        const isCeilingCapped = Boolean(pc && (pc.isPinnedNow || pc.clippedRefuelCount > 0));
+        const isDrift = a.totalFuelConsumption < -0.5 && !(isCeilingCapped && a.totalFuelConsumption >= -5.0);
         const isOffline = a.totalFuelConsumption === 0 && a.currentFuelLevel === 0 && onHrs === 0;
         const isOdd = defaultTarget > 0 && avgActual > defaultTarget * 1.2;
         let status = "Healthy", tone = "positive";
         if (drain14dVol > 0) { status = `Drain -${drain14dVol.toFixed(1)}L`; tone = "negative"; }
         else if (isDrift) { status = "Calibration Drift"; tone = "warning"; }
+        else if (isCeilingCapped && a.totalFuelConsumption <= 0) { status = `Full Cap (${pc.ceilingLabel || Math.round(pc.ceilingL) + " L"})`; tone = "indigo"; }
         else if (isOffline) { status = "Silent / 0 Data"; tone = "neutral"; }
         else if (isOdd) { status = "Over Target >20%"; tone = "warning"; }
         else if (a.totalFuelConsumption === 0) { status = "Parked / Standby"; tone = "neutral"; }
-        return { ...a, onHrs, idleHrs, drain14dVol, drain14dCount: drains.length, avgActual, defaultTarget, isDrift, isOffline, isOdd, status, tone, events14d: evs };
+        return { ...a, onHrs, idleHrs, drain14dVol, drain14dCount: drains.length, avgActual, defaultTarget, isDrift, isCeilingCapped, isOffline, isOdd, status, tone, events14d: evs };
       });
 
       ASSET_RANK_MAP = {};
@@ -3652,9 +3693,11 @@
             <td>
               <div style="font-weight:600;font-size:12.5px;color:var(--cx-text-strong)">${f.vehicle}</div>
               <div style="font-size:10.5px;color:var(--cx-text-muted)">${f.site} · ${f.assetClass}</div>
+              ${f.ceilingClipped ? `<div class="rfp-cap-note"><strong>Sensor Cap (${f.ceilingLabel || Math.round(f.ceilingL) + " L"} / N=4095):</strong> Tank topped to calibrated probe max — bowser receipt may be ~10–20 L higher (upper neck headspace) and burn reads 0 L until level drops below ${f.ceilingLabel || Math.round(f.ceilingL) + " L"}.</div>` : ""}
             </td>
             <td class="num">
               <strong style="color:var(--cx-green);font-size:13px">+${Number(f.volumeL || 0).toFixed(1)} L</strong>
+              ${f.ceilingClipped ? `<div style="margin-top:2px"><span class="badge badge-warning" style="font-size:9.5px;padding:1px 6px" title="${(f.ceilingNote || "").replace(/"/g, "&quot;")}">Max Cap ${f.ceilingLabel || Math.round(f.ceilingL) + " L"}</span></div>` : ""}
               <div style="height:4px;width:72px;margin-left:auto;margin-top:3px;border-radius:4px;background:var(--cx-track);overflow:hidden">
                 <div style="height:100%;width:${pctW}%;background:#43A566"></div>
               </div>
@@ -4266,8 +4309,11 @@
     function getEffectiveDailyBreakdown(list) {
       // Aggregate per-asset daily /omnicomm/fuel-consumption-report rows strictly inside [startDate, endDate]
       const byDate = {};
+      const repMap = RAW.consumptionReport || {};
+      const repByUp = {};
+      Object.keys(repMap).forEach(k => { repByUp[k.trim().toUpperCase()] = repMap[k]; });
       list.forEach(a => {
-        const rows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL");
+        const rows = (repByUp[a.name.trim().toUpperCase()] || []).filter(r => r.recordType !== "TOTAL");
         rows.forEach(r => {
           const dt = r.date;
           if (!dt || !isDateInActiveRange(dt)) return;
@@ -5539,6 +5585,37 @@
       const cachedRaw = getCachedRawPackets(a);
       renderNocTelemetryPanels(a, cachedRaw ? cachedRaw.summary : null, !cachedRaw);
 
+      // Sensor Max-Cap / Brim-Fill Operational Control Note Banner
+      const capBannerEl = document.getElementById("noc-ceiling-banner");
+      if (capBannerEl) {
+        const pc = a.probeCeiling;
+        if (pc && (pc.isPinnedNow || pc.clippedRefuelCount > 0)) {
+          const capLbl = pc.ceilingLabel || `${Math.round(pc.ceilingL)} L`;
+          const pinHrs = pc.pinnedMinutes >= 60 ? `${(pc.pinnedMinutes / 60).toFixed(1)} hrs` : `${Math.round(pc.pinnedMinutes)} min`;
+          const statusLine = pc.isPinnedNow
+            ? `Tank is currently pinned at its calibrated sensor ceiling (<strong>${capLbl}</strong> / <code>N=4095</code>) for <strong>${pinHrs}</strong>.`
+            : `${pc.clippedRefuelCount} refuel event${pc.clippedRefuelCount === 1 ? "" : "s"} in this window filled right up to the calibrated sensor ceiling (<strong>${capLbl}</strong> / <code>N=4095</code>).`;
+          capBannerEl.style.display = "block";
+          capBannerEl.innerHTML = `
+            <div class="cap-note-banner">
+              <div class="cap-note-ico"><i data-lucide="info" style="width:14px;height:14px"></i></div>
+              <div style="min-width:0">
+                <div class="cap-note-title">
+                  <span>Brim Fill Reached Sensor Max Cap (${capLbl})</span>
+                  <span class="badge badge-warning mono" style="font-size:10px">N=4095 Ceiling</span>
+                  <span class="badge badge-neutral" style="font-size:10px">Operational Control Note</span>
+                </div>
+                <div>${statusLine} Any diesel poured above <strong>${capLbl}</strong> sits in the upper tank dome / filler neck above the LLS probe, so single-fill bowser receipts can read <strong>~10–20 L higher</strong> than the sensor delta and fuel burn stays near <strong>0 L</strong> until that headroom is burned off.</div>
+                <div style="margin-top:4px;color:var(--cx-text-muted);font-size:11.5px"><strong>Site SOP:</strong> Stop filling ~15–20 L below brim (or refuel below ~80% tank) for exact 1:1 receipt matching. Over a multi-day cycle, total fuel reconciles accurately once the level drops below ${capLbl}.</div>
+              </div>
+            </div>
+          `;
+        } else {
+          capBannerEl.style.display = "none";
+          capBannerEl.innerHTML = "";
+        }
+      }
+
       // 3-Column Dense Key-Value Sensor Matrix — Column 1 (Fuel & LLS Probe)
       document.getElementById("noc-kv-fuel").innerHTML = [
         kv("Opening Tank (SMR)", `${a.initialFuelLevel.toFixed(1)} L`, "mono"),
@@ -5548,7 +5625,7 @@
         kv(`${rangeLong} Refueled`, `+${a.refuelingTotal.toFixed(1)} L (${a.refuelingCount} fills)`, "mono"),
         kv(`${rangeLong} Drains`, a.drain14dVol > 0 ? `-${a.drain14dVol.toFixed(1)} L (${a.drain14dCount} events)` : "0.0 L (Clean)", "mono"),
         kv("Avg Burn / Target", `${a.avgHourlyConsumption.toFixed(2)} / ${a.defaultTarget ? a.defaultTarget.toFixed(1) : '—'} L/hr`, "mono"),
-        kv("LLS Probe Integrity", a.isDrift ? `DRIFT (${a.totalFuelConsumption} L)` : (a.isFuelSensorInstalled ? "Installed · Monotonic" : "Not Installed"))
+        kv("LLS Probe Integrity", a.isDrift ? `DRIFT (${a.totalFuelConsumption} L)` : (a.isCeilingCapped ? `At Max Cap (${a.probeCeiling.ceilingLabel || Math.round(a.probeCeiling.ceilingL) + ' L'})` : (a.isFuelSensorInstalled ? "Installed · Monotonic" : "Not Installed")))
       ].join("");
 
       // Hydrate live packet, active-day, ignition-flip, GPS speed & Status A/N metrics in background
@@ -5559,8 +5636,10 @@
       // Render Asset-Class Drain & Movement Reference Profile Card
       renderNocClassProfile(a);
 
-      // Tab 1: Daily Sensor Audit Ledger (strictly synced to selected range)
-      const repRows = ((RAW.consumptionReport || {})[a.name] || []).filter(r => r.recordType !== "TOTAL" && isDateInActiveRange(r.date));
+      // Tab 1: Daily Sensor Audit Ledger (strictly synced to selected range; case/trim-safe key match)
+      const repMap = RAW.consumptionReport || {};
+      const repKey = Object.keys(repMap).find(k => k.trim().toUpperCase() === a.name.trim().toUpperCase());
+      const repRows = (repKey ? repMap[repKey] : []).filter(r => r.recordType !== "TOTAL" && isDateInActiveRange(r.date));
       const totRef = repRows.reduce((s, r) => s + Number(r.refuelingVolume || 0), 0);
       const totDrn = repRows.reduce((s, r) => s + Number(r.drainingVolume || 0), 0);
       const totUsd = repRows.reduce((s, r) => s + Number(r.actualConsumption || 0), 0);
@@ -5605,7 +5684,10 @@
           <tr class="${isD ? 'clickable' : ''}" ${isD ? `onclick="${dfCall}"` : ''}>
             <td class="mono">${e.startTime || '—'}</td>
             <td class="mono">${e.endTime || '—'}</td>
-            <td><span class="badge badge-${isD ? 'negative' : 'positive'}">${e.event}</span></td>
+            <td>
+              <span class="badge badge-${isD ? 'negative' : 'positive'}">${e.event}</span>
+              ${e.ceilingClipped ? `<div style="margin-top:3px"><span class="badge badge-warning" style="font-size:9.5px;padding:1px 6px">Max Cap ${e.ceilingLabel || Math.round(e.ceilingL) + " L"}</span></div>` : ''}
+            </td>
             <td class="num" style="font-weight:700;color:${isD ? 'var(--cx-red)' : 'var(--cx-green)'}">${isD ? '-' : '+'}${vol.toFixed(1)} L</td>
             <td class="num">${fmtINR(vol)}</td>
             <td style="color:var(--cx-text-muted);white-space:normal;min-width:220px">
@@ -5613,6 +5695,7 @@
                 <span>${e.address || 'Mine Operating Zone'}</span>
                 ${isD ? `<button class="df-inline-btn" onclick="event.stopPropagation();${dfCall}" title="Inspect ±30m packets, GPS pin &amp; verdict">Forensics ↗</button>` : ''}
               </div>
+              ${e.ceilingClipped ? `<div class="rfp-cap-note">${e.ceilingNote || `Reached sensor max (${e.ceilingLabel || '600 L'} / N=4095) — brim fuel above cap sits in upper neck (bowser receipt may be ~10–20 L higher; burn reads 0 L until level drops below cap).`}</div>` : ''}
             </td>
           </tr>`;
       }).join("") || `<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--cx-text-muted)">No Refueling or Draining events in ${rangeLong} (${winTxt}) for this equipment.</td></tr>`;

@@ -709,3 +709,55 @@ def test_live_telemetry_packets_and_gps_health_non_wcl_tenant(tmp_path, monkeypa
     assert sm["statusAAtParkPct"] == 0.0
     assert sm["movPts"] == 2 and sm["parkPts"] == 2
     assert sm["spdGt1Cnt"] == 2
+
+
+def test_probe_ceiling_clip_detection_and_no_false_positive_on_parked_asset():
+    """Brim-fill hitting N=4095 calibration ceiling (e.g. 600.0 L) must flag ceilingClipped; normal parking/fills must not."""
+    from datetime import datetime, timezone
+    from app.main import _MOD as cortex_server
+
+    t0 = int(datetime(2026, 12, 30, 5, 30, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    fill_end = t0 + 410_000  # 05:36:50
+    # 1. Real CAT 336D2L-4 brim-fill hitting 600.0 L ceiling and staying flat for 15 min
+    clipped_can = [
+        (t0, 543.2),
+        (t0 + 180_000, 543.2),
+        (t0 + 240_000, 565.9),
+        (t0 + 360_000, 599.2),
+        (fill_end, 600.0),
+    ] + [(fill_end + 60_000 * i, 600.0) for i in range(1, 20)]
+
+    pc, clipped_ends = cortex_server._analyze_probe_ceiling(
+        clipped_can, clipped_can, [fill_end], engine_on_sec=18000, total_consumed_l=-1.0
+    )
+    assert pc is not None
+    assert pc["ceilingL"] == 600.0
+    assert pc["isPinnedNow"] is True
+    assert pc["clippedRefuelCount"] == 1
+    assert fill_end in clipped_ends
+    assert "N=4095" in pc["note"]
+
+    # 2. Normal overnight parking at 543.2 L (no refuel, engine off) -> must NOT trigger ceiling alert
+    parked_can = [(t0 + 60_000 * i, 543.2) for i in range(30)]
+    pc_park, ends_park = cortex_server._analyze_probe_ceiling(
+        parked_can, parked_can, [], engine_on_sec=0, total_consumed_l=0.0
+    )
+    assert pc_park is None
+    assert ends_park == set()
+
+    # 3. Normal non-clipped refuel peaking at 610.5 L and immediately burning down -> must NOT trigger
+    normal_fill = [
+        (t0, 440.0),
+        (t0 + 180_000, 550.0),
+        (fill_end, 610.5),
+        (fill_end + 60_000, 609.1),
+        (fill_end + 120_000, 607.4),
+        (fill_end + 180_000, 605.8),
+        (fill_end + 240_000, 604.2),
+        (fill_end + 300_000, 602.5),
+    ]
+    pc_norm, ends_norm = cortex_server._analyze_probe_ceiling(
+        normal_fill, normal_fill, [fill_end], engine_on_sec=7200, total_consumed_l=25.0
+    )
+    assert pc_norm is None
+    assert ends_norm == set()
