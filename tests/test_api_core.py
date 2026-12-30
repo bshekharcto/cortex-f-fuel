@@ -827,6 +827,7 @@ def test_hmr_baselines_diesel_rate_and_export_reports_csv_xlsx(tmp_path, monkeyp
 
     tc = TestClient(vercel_app)
     hdr = _make_valid_session_hdr(tmp_path)
+    monkeypatch.setattr(cortex_server, "IAM_DB", get_iam_db())
     cortex_server._CACHE._store.clear()
 
     # Auth guard checks (401 without token)
