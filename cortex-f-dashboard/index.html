@@ -6380,7 +6380,7 @@
                 Executive fleet summary paired with a day-by-day equipment fuel ledger — reconciling Opening Tank (SMR), Refueled, Drained, Consumed, Closing Tank (CMR), ₹ cost, CO₂ emissions, Live-Fuel HMR, and sensor health for management review and audit sign-off.
               </div>
               <div class="rep-cols-tag">
-                <strong>Includes:</strong> Equipment · IMEI · Site · Class · SMR Open · Refueled · Drained · Consumed · CMR Close · Est. Cost (₹) · CO₂ (kg) · Live-Fuel HMR · Ignition ON · Burn Rate · Daily Breakdown
+                <strong>Includes:</strong> Equipment · Site · Class · SMR Open · Refueled · Drained · Consumed · CMR Close · Est. Cost (₹) · CO₂ (kg) · Live-Fuel HMR · Ignition ON · Burn Rate · Daily Breakdown
               </div>
               <div class="rep-stats">
                 <div class="rep-stat-box"><div class="rep-stat-k">Total Consumed</div><div class="rep-stat-v mono">${Math.round(totalCons).toLocaleString()} L</div></div>
@@ -6413,7 +6413,7 @@
                 Accurate Hour Meter Reading (HMR) per vehicle derived directly from live 5-minute fuel burn intervals (eliminating parked ignition over-counting) — with physical Base HMR, Opening → Closing HMR roll-forward, Ignition ON comparison, variance flags, and true working L/hr burn rate.
               </div>
               <div class="rep-cols-tag">
-                <strong>Includes:</strong> Equipment · IMEI · Base HMR &amp; Date · Opening HMR · Live-Fuel Run (hrs) · Closing HMR · Ignition ON (hrs) · Variance · Alignment Status · True Burn Rate (L/hr) · Daily HMR
+                <strong>Includes:</strong> Equipment · Site · Class · Base HMR &amp; Date · Opening HMR · Live-Fuel Run (hrs) · Closing HMR · Ignition ON (hrs) · Variance · Alignment Status · True Burn Rate (L/hr) · Daily HMR
               </div>
               <div class="rep-stats">
                 <div class="rep-stat-box"><div class="rep-stat-k">Live-Fuel Run (${rangeTag})</div><div class="rep-stat-v mono" style="color:var(--cx-primary)">${totalFuelHmr.toFixed(1)} hrs</div></div>
@@ -6458,11 +6458,10 @@
           </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;padding:22px;color:var(--cx-text-muted)">No refueling events in the selected window.</td></tr>`;
       } else if (activeReportPreviewTab === "consumption") {
         const sorted = [...list].sort((a, b) => b.totalFuelConsumption - a.totalFuelConsumption);
-        thead.innerHTML = `<tr><th>Equipment</th><th>IMEI</th><th class="num">SMR Open</th><th class="num">Refueled</th><th class="num">Drained</th><th class="num">Consumed</th><th class="num">CMR Close</th><th class="num">Est. Cost</th><th class="num">Fuel HMR</th><th>Status</th></tr>`;
+        thead.innerHTML = `<tr><th>Equipment</th><th class="num">SMR Open</th><th class="num">Refueled</th><th class="num">Drained</th><th class="num">Consumed</th><th class="num">CMR Close</th><th class="num">Est. Cost</th><th class="num">Fuel HMR</th><th>Status</th></tr>`;
         tbody.innerHTML = sorted.length ? sorted.map(a => `
           <tr>
             <td><div style="font-weight:600">${a.name}</div><div style="font-size:10.5px;color:var(--cx-text-muted)">${a.site} · ${a.assetClass}</div></td>
-            <td class="mono" style="font-size:11px;color:var(--cx-text-muted)">${a.imei || "—"}</td>
             <td class="num mono">${a.initialFuelLevel.toFixed(1)}</td>
             <td class="num mono" style="color:var(--cx-green)">+${a.refuelingTotal.toFixed(1)}</td>
             <td class="num mono" style="color:${a.drain14dVol > 0 ? 'var(--cx-red);font-weight:700' : 'var(--cx-text-faint)'}">${a.drain14dVol.toFixed(1)}</td>
@@ -6471,7 +6470,7 @@
             <td class="num mono">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) : "—"}</td>
             <td class="num mono" style="color:var(--cx-primary);font-weight:600">${Number((a.hmr && a.hmr.periodFuelHmrHrs) || 0).toFixed(2)}h</td>
             <td><span class="badge badge-${a.tone}">${a.status}</span></td>
-          </tr>`).join("") : `<tr><td colspan="10" style="text-align:center;padding:22px;color:var(--cx-text-muted)">No equipment matches current filter.</td></tr>`;
+          </tr>`).join("") : `<tr><td colspan="9" style="text-align:center;padding:22px;color:var(--cx-text-muted)">No equipment matches current filter.</td></tr>`;
       } else {
         const sorted = [...list].sort((a, b) => Number((b.hmr && b.hmr.periodFuelHmrHrs) || 0) - Number((a.hmr && a.hmr.periodFuelHmrHrs) || 0));
         thead.innerHTML = `<tr><th>Equipment</th><th>Base HMR (Date)</th><th class="num">Opening HMR</th><th class="num">Live-Fuel Run</th><th class="num">Closing HMR</th><th class="num">Ignition ON</th><th class="num">True Rate</th><th>Alignment</th><th style="text-align:right">Base HMR</th></tr>`;
@@ -6481,7 +6480,7 @@
           const alTone = h.alignmentStatus === "ALIGNED" ? "positive" : (h.alignmentStatus === "NO_LLS_DATA" ? "neutral" : "warning");
           return `
           <tr>
-            <td><div style="font-weight:600">${a.name}</div><div style="font-size:10.5px;color:var(--cx-text-muted)">${a.site} · ${a.imei || "—"}</div></td>
+            <td><div style="font-weight:600">${a.name}</div><div style="font-size:10.5px;color:var(--cx-text-muted)">${a.site} · ${a.assetClass}</div></td>
             <td class="mono" style="font-size:11.5px">${h.hasBaseline ? `${h.baseHmr} (${h.baseDate})` : `<span style="color:var(--cx-text-faint)">Not set</span>`}</td>
             <td class="num mono">${h.openingHmr !== null && h.openingHmr !== undefined ? Number(h.openingHmr).toFixed(1) : "—"}</td>
             <td class="num mono" style="color:var(--cx-primary);font-weight:700">${Number(h.periodFuelHmrHrs || 0).toFixed(2)}h</td>
@@ -6533,7 +6532,7 @@
       _hmrModalAsset = a;
       const h = a.hmr || {};
       document.getElementById("hmr-modal-title").textContent = `Set Physical Base HMR — ${a.name}`;
-      document.getElementById("hmr-modal-sub").textContent = `${a.site} · ${a.assetClass} · Asset ID: ${a.id}${a.imei ? " · IMEI: " + a.imei : ""}`;
+      document.getElementById("hmr-modal-sub").textContent = `${a.site} · ${a.assetClass}`;
       document.getElementById("hmr-input-val").value = h.baseHmr !== null && h.baseHmr !== undefined ? h.baseHmr : "";
       document.getElementById("hmr-input-date").value = h.baseDate || RAW.dateRange?.start || fmtIstDate(0);
       document.getElementById("hmr-input-notes").value = h.notes || "";

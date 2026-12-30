@@ -915,7 +915,7 @@ def test_hmr_baselines_diesel_rate_and_export_reports_csv_xlsx(tmp_path, monkeyp
 
     monkeypatch.setattr(cortex_server.client, "request", fake_request)
 
-    # 1. Refuel CSV export (must include trimmed name & Max Cap 600 L note!)
+    # 1. Refuel CSV export (must include trimmed name & Max Cap 600 L note, NO Asset ID / IMEI!)
     r_ref = tc.get(f"/api/cortex/export-report?reportType=refuel&format=csv&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
     assert r_ref.status_code == 200
     assert "text/csv" in r_ref.headers["content-type"]
@@ -923,27 +923,32 @@ def test_hmr_baselines_diesel_rate_and_export_reports_csv_xlsx(tmp_path, monkeyp
     assert "CAT HYDRAULIC EXCAVATOR -336D2L-4" in ref_txt
     assert "Max Cap 600 L" in ref_txt
     assert "56.8" in ref_txt
+    assert "Asset ID" not in ref_txt and "IMEI" not in ref_txt and "1204006855" not in ref_txt
 
-    # 2. Consumption CSV export (must include real IMEI 1204006855 & daily breakdown!)
+    # 2. Consumption CSV export (must include daily breakdown, NO Asset ID / IMEI!)
     r_con = tc.get(f"/api/cortex/export-report?reportType=consumption&format=csv&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
     assert r_con.status_code == 200
     con_txt = r_con.content.decode("utf-8-sig")
-    assert "1204006855" in con_txt
     assert "Daily Per-Equipment Breakdown" in con_txt
+    assert "Asset ID" not in con_txt and "IMEI" not in con_txt and "1204006855" not in con_txt
 
-    # 3. Machine HMR CSV export (must show Base HMR 4520.5 -> Closing HMR ~4521.5!)
+    # 3. Machine HMR CSV export (must show Base HMR 4520.5 -> Closing HMR ~4521.5, NO Asset ID / IMEI!)
     r_hmr = tc.get(f"/api/cortex/export-report?reportType=hmr&format=csv&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
     assert r_hmr.status_code == 200
     hmr_txt = r_hmr.content.decode("utf-8-sig")
     assert "4520.5" in hmr_txt
     assert "4521." in hmr_txt
+    assert "Asset ID" not in hmr_txt and "IMEI" not in hmr_txt and "1204006855" not in hmr_txt
 
-    # 4. Complete 3-Sheet Excel Workbook (.xlsx)
+    # 4. Complete 3-Sheet Excel Workbook (.xlsx) — verify NO Asset ID or IMEI header on any sheet
     r_xl = tc.get(f"/api/cortex/export-report?reportType=all&format=xlsx&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
     assert r_xl.status_code == 200
     assert "spreadsheetml.sheet" in r_xl.headers["content-type"]
     wb = load_workbook(io.BytesIO(r_xl.content))
     assert wb.sheetnames == ["Consumption Report", "Refuel Report", "Machine HMR"]
+    for sn in wb.sheetnames:
+        hdr_vals = [c.value for c in wb[sn][4]]
+        assert "Asset ID" not in hdr_vals and "IMEI" not in hdr_vals
     assert wb["Refuel Report"].max_row >= 6
     assert wb["Machine HMR"].max_row >= 6
 

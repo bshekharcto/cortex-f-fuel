@@ -40,7 +40,6 @@ def build_refuel_rows(
         "End Time (IST)",
         "Duration (min)",
         "Equipment",
-        "Asset ID",
         "Site",
         "Asset Class",
         "Fuel Added (L)",
@@ -68,7 +67,6 @@ def build_refuel_rows(
             f.get("endTime") or "",
             f.get("durationMin") if f.get("durationMin") is not None else "",
             f.get("vehicle") or "",
-            f.get("assetId") or "",
             f.get("site") or "",
             f.get("assetClass") or "",
             vol,
@@ -91,8 +89,6 @@ def build_consumption_rows(
 ) -> tuple[list[str], list[list[Any]], list[str], list[list[Any]]]:
     summary_headers = [
         "Equipment",
-        "Asset ID",
-        "IMEI",
         "Site",
         "Asset Class",
         "SMR Open (L)",
@@ -142,8 +138,6 @@ def build_consumption_rows(
 
         summary_rows.append([
             nm,
-            a.get("id") or "",
-            a.get("imei") or "",
             a.get("site") or "",
             a.get("assetClass") or "",
             round(float(a.get("initialFuelLevel") or 0.0), 1),
@@ -210,8 +204,6 @@ def build_hmr_rows(
 ) -> tuple[list[str], list[list[Any]], list[str], list[list[Any]]]:
     summary_headers = [
         "Equipment",
-        "Asset ID",
-        "IMEI",
         "Site",
         "Asset Class",
         "Base HMR (hrs)",
@@ -233,7 +225,7 @@ def build_hmr_rows(
         reverse=True,
     )
     summary_rows: list[list[Any]] = []
-    daily_headers = ["Date", "Equipment", "Asset ID", "Site", "Live-Fuel HMR (hrs)"]
+    daily_headers = ["Date", "Equipment", "Site", "Live-Fuel HMR (hrs)"]
     daily_rows: list[list[Any]] = []
 
     for a in assets_sorted:
@@ -242,8 +234,6 @@ def build_hmr_rows(
         cons = round(float(a.get("totalFuelConsumption") or 0.0), 1)
         summary_rows.append([
             nm,
-            a.get("id") or "",
-            a.get("imei") or "",
             a.get("site") or "",
             a.get("assetClass") or "",
             hmr.get("baseHmr") if hmr.get("baseHmr") is not None else "",
@@ -259,7 +249,7 @@ def build_hmr_rows(
             round(max(0.0, cons) * diesel_rate, 2),
         ])
         for d_s, hrs in sorted((hmr.get("dailyFuelHmr") or {}).items()):
-            daily_rows.append([d_s, nm, a.get("id") or "", a.get("site") or "", round(float(hrs or 0.0), 2)])
+            daily_rows.append([d_s, nm, a.get("site") or "", round(float(hrs or 0.0), 2)])
 
     daily_rows.sort(key=lambda x: (x[0], x[1]))
     return summary_headers, summary_rows, daily_headers, daily_rows
@@ -412,7 +402,7 @@ def render_xlsx_bytes(
             subtitle=sub,
             headers=sh,
             rows=sr,
-            sum_cols={7, 8, 9, 11, 12, 13, 14},
+            sum_cols={5, 6, 7, 9, 10, 11, 12},
             sec_title="Daily Per-Equipment Consumption Ledger",
             sec_headers=dh,
             sec_rows=dr,
@@ -427,7 +417,7 @@ def render_xlsx_bytes(
             subtitle=sub,
             headers=rh,
             rows=rr,
-            sum_cols={10, 12},
+            sum_cols={9, 11},
         )
 
     if report_type in ("all", "hmr"):
@@ -439,7 +429,7 @@ def render_xlsx_bytes(
             subtitle=sub,
             headers=hh,
             rows=hr,
-            sum_cols={9, 11, 14, 16},
+            sum_cols={7, 9, 12, 14},
             sec_title="Daily Live-Fuel HMR Breakdown",
             sec_headers=hdh,
             sec_rows=hdr,
