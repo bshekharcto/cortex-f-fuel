@@ -596,3 +596,104 @@ def test_prolonged_tilt_reboot_snapback_rejected_and_persistent_live_drain_store
     # Deduplicates cleanly when Beta later backfills the same event within +/-20 min
     beta_backfill = [{"vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6", "event": "Draining", "startTime": "2026-12-27 11:45:15", "volume": 24.5}]
     assert cortex_server._dedup_merge_drains(beta_backfill, listed) == []
+
+
+def test_live_telemetry_packets_and_gps_health_non_wcl_tenant(tmp_path, monkeypatch):
+    """Non-WCL tenants (no static WCL Timestream CSVs) must get live packet count, activeDays, flips/d, speed & Status A."""
+    from datetime import datetime, timezone
+    from app.main import _MOD as cortex_server
+
+    tc = TestClient(vercel_app)
+    hdr = _make_valid_session_hdr(tmp_path)
+
+    # Clear cache so mocked upstream calls run deterministically
+    cortex_server._CACHE._store.clear()
+
+    today_s = datetime.now(cortex_server.IST_TZ).date().isoformat()
+    base_ms = int(datetime.strptime(f"{today_s} 08:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+    async def fake_request(method, path, params=None, json_body=None, incoming_auth=None):
+        if path == "/omnicomm/omnicomm-asset":
+            return [{
+                "id": 70531,
+                "name": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+                "siteName": "Kathera",
+                "assetClassName": "Excavator general",
+                "assetCapacity": 600,
+                "isFuelSensorInstalled": True,
+                "imeiNumber": "1204009999",
+            }]
+        if path == "/omnicomm/dashboard-summary":
+            return [{
+                "assetName": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+                "initialFuelLevel": 520.0,
+                "currentFuelLevel": 490.0,
+                "netChange": -30.0,
+                "totalFuelConsumption": 30.0,
+                "avgHourlyConsumption": 15.0,
+                "engineOnTime": 7200,
+                "engineIdleTime": 600,
+                "engineOffTime": 78600,
+            }]
+        if path in ("/omnicomm/daily-consumption-breakdown", "/omnicomm/fuel-mileage-chart", "/omnicomm/fuel-events"):
+            return []
+        if path == "/omnicomm/fuel-consumption-report":
+            return {
+                "HYDRAULIC EXCAVATOR -Zaxis 370GI-6": [
+                    {"date": today_s, "initialVolume": 520.0, "finalVolume": 490.0, "actualConsumption": 30.0, "engineOperationTime": "00:02:00:00"}
+                ]
+            }
+        if path == "/omnicomm/chartData":
+            return {
+                "HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {
+                    "canData": [
+                        [base_ms, 520.0],
+                        [base_ms + 30_000, 519.5],
+                        [base_ms + 60_000, 519.0],
+                        [base_ms + 3_600_000, 490.0],
+                    ],
+                    "ignitionData": [
+                        [base_ms, 0],
+                        [base_ms + 30_000, 1],
+                        [base_ms + 1_800_000, 0],
+                        [base_ms + 3_600_000, 1],
+                    ],
+                }
+            }
+        if path == "/map/playback-route":
+            # 4 GPS points (2 parked Status N, 2 moving Status A) in UTC (IST - 5h30m)
+            return [
+                {"timestamp": f"{today_s}T02:30:00Z", "latitude": 25.083000, "longitude": 80.005000, "altitude": 220, "vehicleStatus": "N", "latestSpeed": None},
+                {"timestamp": f"{today_s}T02:30:30Z", "latitude": 25.083001, "longitude": 80.005001, "altitude": 220, "vehicleStatus": "N", "latestSpeed": None},
+                {"timestamp": f"{today_s}T02:31:00Z", "latitude": 25.083400, "longitude": 80.005000, "altitude": 221, "vehicleStatus": "A", "latestSpeed": None},
+                {"timestamp": f"{today_s}T02:31:30Z", "latitude": 25.083800, "longitude": 80.005000, "altitude": 221, "vehicleStatus": "A", "latestSpeed": None},
+            ]
+        return []
+
+    monkeypatch.setattr(cortex_server.client, "request", fake_request)
+
+    r_fuel = tc.get(f"/api/cortex/wcl-fuel?startDate={today_s}&endDate={today_s}&refresh=1", headers=hdr)
+    assert r_fuel.status_code == 200
+    a0 = r_fuel.json()["assets"][0]
+    assert a0["imei"] == "1204009999"
+    assert a0["lastSeen"].startswith(today_s)
+    t0 = a0["telemetry"]
+    assert t0["packetSource"] == "live_api"
+    assert t0["rows7d"] == 4
+    assert t0["activeDays7d"] == 1
+    assert t0["spanHours"] == 1.0
+    assert t0["flipsPerDay"] == 3.0
+
+    r_pkts = tc.get(f"/api/cortex/raw-packets?assetId=70531&startDate={today_s}&endDate={today_s}&refresh=1", headers=hdr)
+    assert r_pkts.status_code == 200
+    sm = r_pkts.json()["summary"]
+    assert sm["totalPackets"] == 4
+    assert sm["activeDays"] == 1
+    assert sm["spanHours"] == 1.0
+    assert sm["flipsPerDay"] == 3.0
+    assert sm["maxSpeedKph"] is not None and 3.0 <= sm["maxSpeedKph"] <= 10.0
+    assert sm["pctStatusA"] == 50.0
+    assert sm["statusAAtMovPct"] == 100.0
+    assert sm["statusAAtParkPct"] == 0.0
+    assert sm["movPts"] == 2 and sm["parkPts"] == 2
+    assert sm["spdGt1Cnt"] == 2

@@ -2239,7 +2239,7 @@
                 <div class="cx-card" style="padding:14px 16px">
                   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
                     <span style="font-size:12.5px;font-weight:600;color:var(--cx-text)">Electrical, Voltage &amp; Cutoff</span>
-                    <span class="badge badge-teal">Timestream</span>
+                    <span class="badge badge-teal" id="noc-volt-src-badge">Live + Audit</span>
                   </div>
                   <div class="kv-list" id="noc-kv-volt"></div>
                 </div>
@@ -2247,7 +2247,7 @@
                 <div class="cx-card" style="padding:14px 16px">
                   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
                     <span style="font-size:12.5px;font-weight:600;color:var(--cx-text)">Motion, GPS &amp; Packet Health</span>
-                    <span class="badge badge-purple">Timestream</span>
+                    <span class="badge badge-purple" id="noc-motion-src-badge">Live Telemetry</span>
                   </div>
                   <div class="kv-list" id="noc-kv-motion"></div>
                 </div>
@@ -5352,6 +5352,156 @@
       if (ev.key === "Escape") closeCutoffRcaModal();
     });
 
+    function _hasVal(v) {
+      return v !== null && v !== undefined && v !== "";
+    }
+
+    function renderNocTelemetryPanels(a, liveSm = null, isHydrating = false) {
+      if (!a) return;
+      const t = a.telemetry || {};
+      const rcaDiag = buildCutoffRcaDiagnosis(a);
+      const rangeTag = getRangeTag();
+      const vRange = (t.minV && t.maxV) ? `${t.minV} – ${t.maxV} V` : (t.restVBand || a.systemVoltage || "—");
+
+      const hasLive = Boolean(liveSm && typeof liveSm.totalPackets === "number");
+      const isLiveApi = hasLive || t.packetSource === "live_api";
+
+      const rawPktsNum = hasLive
+        ? liveSm.totalPackets
+        : (_hasVal(t.rows7d) ? Number(t.rows7d) : null);
+      const pktsTxt = rawPktsNum !== null
+        ? rawPktsNum.toLocaleString()
+        : (isHydrating ? "Syncing…" : "0");
+
+      const actDaysVal = hasLive
+        ? liveSm.activeDays
+        : (_hasVal(t.activeDays7d) ? t.activeDays7d : null);
+      const actDaysTxt = _hasVal(actDaysVal) ? `${actDaysVal}` : "—";
+
+      const flipsVal = hasLive
+        ? liveSm.flipsPerDay
+        : (_hasVal(t.flipsPerDay) ? t.flipsPerDay : null);
+      const flipsTxt = _hasVal(flipsVal) ? `${Number(flipsVal).toFixed(1)}` : "—";
+
+      const spanVal = hasLive
+        ? liveSm.spanHours
+        : (_hasVal(t.spanHours) ? t.spanHours : null);
+      const spanTxt = _hasVal(spanVal) ? `${Number(spanVal).toFixed(1)}h` : "—";
+
+      const maxSpdVal = (hasLive && _hasVal(liveSm.maxSpeedKph))
+        ? liveSm.maxSpeedKph
+        : (_hasVal(t.maxSpd) ? t.maxSpd : null);
+      const maxSpdTxt = _hasVal(maxSpdVal)
+        ? `${Number(maxSpdVal).toFixed(1)} km/h`
+        : (isHydrating ? "Syncing…" : "—");
+      const maxSpdSrcTag = (hasLive && _hasVal(liveSm.maxSpeedKph)) ? " · GPS" : "";
+
+      const pctStatusAVal = (hasLive && _hasVal(liveSm.pctStatusA))
+        ? liveSm.pctStatusA
+        : (_hasVal(t.pctStatusA7d) ? t.pctStatusA7d : null);
+      const statusAMovVal = (hasLive && _hasVal(liveSm.statusAAtMovPct))
+        ? liveSm.statusAAtMovPct
+        : (_hasVal(t.statusAAtMov) ? t.statusAAtMov : null);
+      const statusAParkVal = (hasLive && _hasVal(liveSm.statusAAtParkPct))
+        ? liveSm.statusAAtParkPct
+        : (_hasVal(t.statusAAtPark) ? t.statusAAtPark : null);
+      const statusNMovVal = (hasLive && _hasVal(liveSm.pctStatusNWhenMov))
+        ? liveSm.pctStatusNWhenMov
+        : (_hasVal(t.pctStatusNWhenMov) ? t.pctStatusNWhenMov : null);
+
+      const movPtsVal = (hasLive && _hasVal(liveSm.movPts)) ? liveSm.movPts : (_hasVal(t.movPts) ? t.movPts : null);
+      const parkPtsVal = (hasLive && _hasVal(liveSm.parkPts)) ? liveSm.parkPts : (_hasVal(t.parkPts) ? t.parkPts : null);
+      const spdGt1Val = (hasLive && _hasVal(liveSm.spdGt1Cnt)) ? liveSm.spdGt1Cnt : (_hasVal(t.spdGt1Cnt) ? t.spdGt1Cnt : null);
+
+      const pktTileLabel = isLiveApi
+        ? `Live Telemetry Packets (${rangeTag})`
+        : "Timestream Packets (Audit)";
+
+      const statusASub = _hasVal(pctStatusAVal)
+        ? `Status A: ${pctStatusAVal}%${hasLive && _hasVal(liveSm.gpsMatchedPct) ? ` · ${liveSm.gpsMatchedPct}% GPS` : ""}`
+        : (_hasVal(statusAParkVal)
+            ? `Status A: ${statusAParkVal}% parked`
+            : (hasLive ? `GPS Sync: ${liveSm.gpsMatchedPct}% (${liveSm.totalGpsPackets} pts)` : (isHydrating ? "Loading live GPS…" : "No GPS status")));
+
+      // Update header Last Seen with exact live packet timestamp when available
+      const liveLastSeen = (hasLive && liveSm.lastTs) ? `${liveSm.lastTs.slice(0, 16)} IST` : (a.lastSeen || "Live Telemetry");
+      const metaEl = document.getElementById("noc-meta");
+      if (metaEl) {
+        metaEl.textContent = `${a.site} · ${a.assetClass} · Asset ID: ${a.id} · IMEI: ${a.imei || '—'} · Vendor: ${t.vendor || 'Omnicomm'} · Last Seen: ${liveLastSeen}`;
+      }
+
+      document.getElementById("noc-kpis").innerHTML = `
+        <div class="noc-tile"><div class="noc-tile-label">Current Tank (CMR)</div><div class="noc-tile-val mono" style="color:var(--cx-blue)">${a.currentFuelLevel.toFixed(1)} L</div><div class="noc-tile-sub">Open SMR: ${a.initialFuelLevel.toFixed(1)} L · Net ${a.netChange >= 0 ? '+' : ''}${a.netChange.toFixed(1)} L</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">${rangeTag} Fuel Consumed</div><div class="noc-tile-val mono">${a.totalFuelConsumption.toFixed(1)} L</div><div class="noc-tile-sub">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) + ' · ' + ((a.totalFuelConsumption*2.68)/1000).toFixed(2) + ' tCO₂' : 'Negative/Zero burn'}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Burn Rate vs Target</div><div class="noc-tile-val mono">${a.avgHourlyConsumption.toFixed(2)} L/hr</div><div class="noc-tile-sub">${a.defaultTarget ? `Target: ${a.defaultTarget.toFixed(1)} L/hr` : `Class Max: ${(a.drainProfile?.maxPhysicalBurnLhr || 45).toFixed(0)} L/hr`}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Refuels / Drains (${rangeTag})</div><div class="noc-tile-val mono" style="color:${a.drain14dVol > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">+${a.refuelingTotal.toFixed(0)} / -${a.drain14dVol.toFixed(1)} L</div><div class="noc-tile-sub">${a.refuelingCount} refills · ${a.drain14dCount} drain event(s)</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Engine ON / Idle / OFF</div><div class="noc-tile-val mono">${a.onHrs.toFixed(1)}h ON</div><div class="noc-tile-sub">Idle: ${a.idleHrs.toFixed(1)}h · OFF: ${(a.engineOffSec/3600).toFixed(1)}h</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Voltage Range &amp; Cutoff</div><div class="noc-tile-val mono" style="color:var(--cx-teal)">${vRange}</div><div class="noc-tile-sub">Target Cutoff: ${a.recommendedCutoff || rcaDiag.targetCutoff}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">${pktTileLabel}</div><div class="noc-tile-val mono">${pktsTxt}</div><div class="noc-tile-sub">Active Days: ${actDaysTxt} · Flips/d: ${flipsTxt}</div></div>
+        <div class="noc-tile"><div class="noc-tile-label">Max Speed &amp; Status A</div><div class="noc-tile-val mono">${maxSpdTxt}</div><div class="noc-tile-sub">${statusASub}</div></div>
+      `;
+
+      // Update card source badges
+      const voltBadge = document.getElementById("noc-volt-src-badge");
+      if (voltBadge) {
+        const hasAuditV = Boolean(t.minV || t.restVBand || t.verdict);
+        voltBadge.textContent = hasLive && hasAuditV ? "Live GPS + Audit" : (hasAuditV ? "Timestream Audit" : (hasLive ? `Live (${rangeTag})` : "Omnicomm API"));
+      }
+      const motBadge = document.getElementById("noc-motion-src-badge");
+      if (motBadge) {
+        motBadge.textContent = hasLive ? `Live (${rangeTag})` : (isLiveApi ? `Live LLS (${rangeTag})` : "Timestream Audit");
+      }
+
+      document.getElementById("noc-kv-volt").innerHTML = [
+        kv("IMEI / Terminal", a.imei || "Omnicomm LLS", "mono"),
+        kv("Vendor / System", `${t.vendor || 'Omnicomm'} · ${a.systemVoltage || '24V'}`),
+        kv("Min / Max Voltage", (t.minV && t.maxV) ? `${t.minV} V / ${t.maxV} V` : "—", "mono"),
+        kv("Resting Band (p10–p95)", t.restVBand || "—", "mono"),
+        kv("Moving Band (p10–p90)", t.movVBand || "—", "mono"),
+        kv("Status A (All / Mov / Park)", `${_hasVal(pctStatusAVal) ? pctStatusAVal + '%' : '—'} / ${_hasVal(statusAMovVal) ? statusAMovVal + '%' : '—'} / ${_hasVal(statusAParkVal) ? statusAParkVal + '%' : '—'}`, "mono"),
+        kv("Status N while Speed>1", _hasVal(statusNMovVal) ? `${statusNMovVal}%` : "—", "mono"),
+        kv("Recommended Cutoff", `${a.recommendedCutoff || rcaDiag.targetCutoff} (${a.whereToSet || rcaDiag.whereToSet})`, "mono")
+      ].join("");
+
+      const pktsDetailTxt = hasLive
+        ? `${liveSm.totalPackets.toLocaleString()} (${liveSm.totalFuelPackets.toLocaleString()} LLS · ${liveSm.totalGpsPackets.toLocaleString()} GPS)`
+        : pktsTxt;
+      const flipsDetailTxt = (hasLive && _hasVal(liveSm.ignTransitions))
+        ? `${flipsTxt} /d (${liveSm.ignTransitions} flips)`
+        : (_hasVal(t.ignFlips) ? `${flipsTxt} /d (${t.ignFlips} flips)` : flipsTxt);
+      const cadenceOrSetupRow = (hasLive && !a.voltageSetup)
+        ? kv("Cadence / Max Gap", `${fmtGapSec(liveSm.medianIntervalSec)} / ${fmtGapSec(liveSm.maxGapSec)}`, "mono")
+        : kv("Current Voltage Setup", a.voltageSetup || (hasLive ? `Live Cadence ${fmtGapSec(liveSm.medianIntervalSec)}` : "—"));
+
+      document.getElementById("noc-kv-motion").innerHTML = [
+        kv(isLiveApi ? `Raw Packets (${rangeTag} Live)` : "Raw Packets (7d / Audit)", pktsDetailTxt, "mono"),
+        kv(`Active Days (${rangeTag}) / Span`, `${actDaysTxt} d / ${spanTxt}`, "mono"),
+        kv("Moving / Parked Points", `${_hasVal(movPtsVal) ? Number(movPtsVal).toLocaleString() : '—'} / ${_hasVal(parkPtsVal) ? Number(parkPtsVal).toLocaleString() : '—'}`, "mono"),
+        kv("Speed > 1 km/h Count", _hasVal(spdGt1Val) ? Number(spdGt1Val).toLocaleString() : "—", "mono"),
+        kv("Max Recorded Speed", _hasVal(maxSpdVal) ? `${Number(maxSpdVal).toFixed(1)} km/h${maxSpdSrcTag}` : (isHydrating ? "Syncing…" : "—"), "mono"),
+        kv("Ignition Flips / Day", flipsDetailTxt, "mono"),
+        cadenceOrSetupRow,
+        kv("Engineering Verdict", `<button type="button" class="trust-link" onclick="openCutoffRcaModal()" style="text-align:right;font-weight:600">${rcaDiag.shortVerdict} · Fix Guide ↗</button>`)
+      ].join("");
+
+      const cntEl = document.getElementById("noc-pkt-count");
+      if (cntEl && hasLive) cntEl.textContent = liveSm.totalPackets.toLocaleString();
+    }
+
+    async function hydrateNocLiveTelemetry(a) {
+      if (!a || !a.id) return;
+      const targetName = a.name;
+      const rangeKey = `${RAW.dateRange?.start || ""}:${RAW.dateRange?.end || ""}`;
+      try {
+        const data = await fetchRawPacketsForAsset(a, false);
+        const curRangeKey = `${RAW.dateRange?.start || ""}:${RAW.dateRange?.end || ""}`;
+        if (!data || !data.summary || selectedAssetName !== targetName || curRangeKey !== rangeKey) return;
+        renderNocTelemetryPanels(a, data.summary, false);
+      } catch (_) {
+        if (selectedAssetName === targetName) renderNocTelemetryPanels(a, null, false);
+      }
+    }
+
     function renderNocAsset(assetName) {
       selectedAssetName = assetName;
       const a = ASSETS.find(x => x.name === assetName) || ASSETS[0];
@@ -5381,19 +5531,10 @@
       if (evLbl) evLbl.textContent = `${rangeLong} Fuel Events`;
 
       const vRange = (t.minV && t.maxV) ? `${t.minV} – ${t.maxV} V` : (t.restVBand || a.systemVoltage || "—");
-      const pkts = t.rows7d ? Number(t.rows7d).toLocaleString() : "—";
-      document.getElementById("noc-kpis").innerHTML = `
-        <div class="noc-tile"><div class="noc-tile-label">Current Tank (CMR)</div><div class="noc-tile-val mono" style="color:var(--cx-blue)">${a.currentFuelLevel.toFixed(1)} L</div><div class="noc-tile-sub">Open SMR: ${a.initialFuelLevel.toFixed(1)} L · Net ${a.netChange >= 0 ? '+' : ''}${a.netChange.toFixed(1)} L</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">${rangeTag} Fuel Consumed</div><div class="noc-tile-val mono">${a.totalFuelConsumption.toFixed(1)} L</div><div class="noc-tile-sub">${a.totalFuelConsumption > 0 ? fmtINR(a.totalFuelConsumption) + ' · ' + ((a.totalFuelConsumption*2.68)/1000).toFixed(2) + ' tCO₂' : 'Negative/Zero burn'}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Burn Rate vs Target</div><div class="noc-tile-val mono">${a.avgHourlyConsumption.toFixed(2)} L/hr</div><div class="noc-tile-sub">${a.defaultTarget ? `Target: ${a.defaultTarget.toFixed(1)} L/hr` : `Class Max: ${(a.drainProfile?.maxPhysicalBurnLhr || 45).toFixed(0)} L/hr`}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Refuels / Drains (${rangeTag})</div><div class="noc-tile-val mono" style="color:${a.drain14dVol > 0 ? 'var(--cx-red)' : 'var(--cx-green)'}">+${a.refuelingTotal.toFixed(0)} / -${a.drain14dVol.toFixed(1)} L</div><div class="noc-tile-sub">${a.refuelingCount} refills · ${a.drain14dCount} drain event(s)</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Engine ON / Idle / OFF</div><div class="noc-tile-val mono">${a.onHrs.toFixed(1)}h ON</div><div class="noc-tile-sub">Idle: ${a.idleHrs.toFixed(1)}h · OFF: ${(a.engineOffSec/3600).toFixed(1)}h</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Voltage Range &amp; Cutoff</div><div class="noc-tile-val mono" style="color:var(--cx-teal)">${vRange}</div><div class="noc-tile-sub">Target Cutoff: ${a.recommendedCutoff || '—'}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Timestream Packets (Audit)</div><div class="noc-tile-val mono">${pkts}</div><div class="noc-tile-sub">Active Days: ${t.activeDays7d || '—'} · Flips/d: ${t.flipsPerDay || '—'}</div></div>
-        <div class="noc-tile"><div class="noc-tile-label">Max Speed &amp; Status A</div><div class="noc-tile-val mono">${t.maxSpd ? t.maxSpd + ' km/h' : '—'}</div><div class="noc-tile-sub">Status A: ${t.pctStatusA7d ? t.pctStatusA7d + '%' : (t.statusAAtPark ? t.statusAAtPark + '% parked' : '—')}</div></div>
-      `;
+      const cachedRaw = getCachedRawPackets(a);
+      renderNocTelemetryPanels(a, cachedRaw ? cachedRaw.summary : null, !cachedRaw);
 
-      // 3-Column Dense Key-Value Sensor Matrix (24+ fields)
+      // 3-Column Dense Key-Value Sensor Matrix — Column 1 (Fuel & LLS Probe)
       document.getElementById("noc-kv-fuel").innerHTML = [
         kv("Opening Tank (SMR)", `${a.initialFuelLevel.toFixed(1)} L`, "mono"),
         kv("Closing Tank (CMR)", `${a.currentFuelLevel.toFixed(1)} L`, "mono"),
@@ -5405,27 +5546,10 @@
         kv("LLS Probe Integrity", a.isDrift ? `DRIFT (${a.totalFuelConsumption} L)` : (a.isFuelSensorInstalled ? "Installed · Monotonic" : "Not Installed"))
       ].join("");
 
-      document.getElementById("noc-kv-volt").innerHTML = [
-        kv("IMEI / Terminal", a.imei || "Omnicomm LLS", "mono"),
-        kv("Vendor / System", `${t.vendor || 'Omnicomm'} · ${a.systemVoltage || '24V'}`),
-        kv("Min / Max Voltage", (t.minV && t.maxV) ? `${t.minV} V / ${t.maxV} V` : "—", "mono"),
-        kv("Resting Band (p10–p95)", t.restVBand || "—", "mono"),
-        kv("Moving Band (p10–p90)", t.movVBand || "—", "mono"),
-        kv("Status A (All / Mov / Park)", `${t.pctStatusA7d || '—'}% / ${t.statusAAtMov || '—'}% / ${t.statusAAtPark || '—'}%`, "mono"),
-        kv("Status N while Speed>1", t.pctStatusNWhenMov ? `${t.pctStatusNWhenMov}%` : "—", "mono"),
-        kv("Recommended Cutoff", `${a.recommendedCutoff || '—'} (${a.whereToSet || 'Config'})`, "mono")
-      ].join("");
-
-      document.getElementById("noc-kv-motion").innerHTML = [
-        kv("Raw Packets (7d / Audit)", pkts, "mono"),
-        kv("Active Days (7d) / Span", `${t.activeDays7d || '—'} d / ${t.spanHours ? t.spanHours + 'h' : '—'}`, "mono"),
-        kv("Moving / Parked Points", `${t.movPts || '—'} / ${t.parkPts || '—'}`, "mono"),
-        kv("Speed > 1 km/h Count", t.spdGt1Cnt ? Number(t.spdGt1Cnt).toLocaleString() : "—", "mono"),
-        kv("Max Recorded Speed", t.maxSpd ? `${t.maxSpd} km/h` : "—", "mono"),
-        kv("Ignition Flips / Day", t.flipsPerDay || "—", "mono"),
-        kv("Current Voltage Setup", a.voltageSetup || "—"),
-        kv("Engineering Verdict", `<button type="button" class="trust-link" onclick="openCutoffRcaModal()" style="text-align:right;font-weight:600">${rcaDiag.shortVerdict} · Fix Guide ↗</button>`)
-      ].join("");
+      // Hydrate live packet, active-day, ignition-flip, GPS speed & Status A/N metrics in background
+      if (!cachedRaw && a.id && document.getElementById("view-command")?.classList.contains("active")) {
+        hydrateNocLiveTelemetry(a);
+      }
 
       // Render Asset-Class Drain & Movement Reference Profile Card
       renderNocClassProfile(a);
@@ -5790,6 +5914,8 @@
         }
       }
       if (selectedAssetName !== a.name) return;
+      const freshRaw = getCachedRawPackets(a);
+      if (freshRaw && freshRaw.summary) renderNocTelemetryPanels(a, freshRaw.summary, false);
       renderNocPacketsTable();
       if (fcViewMode === "data") renderFcDataTable(a);
     }

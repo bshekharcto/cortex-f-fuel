@@ -230,12 +230,14 @@ async def _supplement_and_persist_live_drains(
     start_s: str,
     end_s: str,
     fleet_class_stats: dict | None = None,
-) -> None:
+) -> dict:
     """
     1. Merge previously persisted live-detected drains (Neon Postgres / SQLite) for [start_s, end_s].
     2. Scan live /omnicomm/chartData across up to 14 days for small fleets (<=15 assets like Fortune)
        or up to 3 days for large fleets (>15 assets like WCL), persist any newly detected drains,
        and merge into fuel_events with +/-20 min deduplication against Beta events.
+    3. Return the fetched live_cd dict so callers can derive live packet counts, active days, and
+       ignition flips/day without making duplicate upstream calls.
     """
     try:
         persisted = IAM_DB.list_live_drains(scope, start_s, end_s)
@@ -245,19 +247,19 @@ async def _supplement_and_persist_live_drains(
         pass
 
     if not asset_ids:
-        return
+        return {}
 
     today_ist = datetime.now(IST_TZ).date()
     today_ist_s = today_ist.isoformat()
     lookback_days = 13 if len(asset_ids) <= 15 else 2
     scan_floor_s = (today_ist - timedelta(days=lookback_days)).isoformat()
     if end_s < scan_floor_s:
-        return
+        return {}
 
     live_d_start = max(start_s, scan_floor_s)
     live_d_end = min(end_s, today_ist_s)
     if live_d_start > live_d_end:
-        return
+        return {}
 
     live_q_start = (
         datetime.strptime(f"{live_d_start} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)
@@ -290,8 +292,10 @@ async def _supplement_and_persist_live_drains(
                 except Exception:
                     pass
                 fuel_events.extend(live_drains)
+            return live_cd
     except Exception:
         pass
+    return {}
 
 
 @app.get("/api/cortex/wcl-fuel")
@@ -434,7 +438,7 @@ async def get_wcl_fuel(
         fleet_class_stats = build_fleet_class_stats(pre_assets_for_stats, mileage_rows, fuel_events)
 
         # Real-time raw LLS drain supplement + persistent Neon/SQLite merge (never loses unsynced drains!)
-        await _supplement_and_persist_live_drains(
+        live_cd = await _supplement_and_persist_live_drains(
             scope=scope,
             authorization=authorization,
             asset_ids=asset_ids,
@@ -444,6 +448,50 @@ async def get_wcl_fuel(
             end_s=end_s,
             fleet_class_stats=fleet_class_stats,
         )
+
+        # Derive live per-asset packet health (packet count, active days, span, ignition flips/day, last seen)
+        win_start_ms = int(datetime.strptime(f"{start_s} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        win_end_ms = int(datetime.strptime(f"{end_s} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        live_telem_by_key: dict[str, dict] = {}
+        if isinstance(live_cd, dict):
+            for cd_name, cd_entry in live_cd.items():
+                if not isinstance(cd_entry, dict):
+                    continue
+                ck_up = str(cd_name or "").strip().upper()
+                if not ck_up:
+                    continue
+                can_pts = [
+                    (int(float(p[0])), float(p[1]))
+                    for p in (cd_entry.get("canData") or [])
+                    if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
+                ]
+                ign_pts = [
+                    (int(float(p[0])), int(float(p[1]) > 0))
+                    for p in (cd_entry.get("ignitionData") or [])
+                    if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
+                ]
+                can_pts.sort(key=lambda x: x[0])
+                ign_pts.sort(key=lambda x: x[0])
+                day_set = {
+                    datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                    for ts, _ in can_pts
+                }
+                span_hrs = round((can_pts[-1][0] - can_pts[0][0]) / 3_600_000.0, 1) if len(can_pts) >= 2 else 0.0
+                last_ts_str = (
+                    datetime.fromtimestamp(can_pts[-1][0] / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M IST")
+                    if can_pts
+                    else ""
+                )
+                ign_flips = max(0, len(extract_ign_transitions([[p[0], p[1]] for p in ign_pts])) - 1)
+                act_d = len(day_set)
+                live_telem_by_key[ck_up] = {
+                    "rows": len(can_pts),
+                    "activeDays": act_d,
+                    "spanHours": span_hrs,
+                    "ignFlips": ign_flips,
+                    "flipsPerDay": round(ign_flips / max(1, act_d), 1) if can_pts else None,
+                    "lastSeen": last_ts_str,
+                }
 
         consumption_report = {}
         for asset_k, rows in consumption_report_raw.items():
@@ -468,6 +516,29 @@ async def get_wcl_fuel(
             r7v = M7V.get(k, {}) if auth.is_wcl else {}
             r7s = M7S.get(k, {}) if auth.is_wcl else {}
             r365 = M365.get(k, {}) if auth.is_wcl else {}
+            lt = live_telem_by_key.get(k, {})
+            rep_asset_rows = [
+                rr for rr in (consumption_report.get(nm) or [])
+                if isinstance(rr, dict) and rr.get("recordType") != "TOTAL" and rr.get("date")
+            ]
+            rep_active_days = len({
+                str(rr.get("date"))[:10]
+                for rr in rep_asset_rows
+                if (
+                    float(rr.get("actualConsumption") or 0) > 0
+                    or float(rr.get("refuelingVolume") or 0) > 0
+                    or float(rr.get("finalVolume") or 0) > 0
+                    or str(rr.get("engineOperationTime") or "00:00:00:00") != "00:00:00:00"
+                )
+            })
+            live_rows = int(lt.get("rows") or 0)
+            live_act_days = max(int(lt.get("activeDays") or 0), rep_active_days)
+            audit_rows = r7s.get("rows_7d") or r7v.get("pts_7d") or r10.get("records") or r365.get("records") or ""
+            audit_act_days = r7s.get("active_days_7d") or ""
+            audit_flips = r10.get("flips_per_day") or ""
+            audit_span = r10.get("span_hours") or ""
+            has_live_pkts = live_rows > 0
+            pkt_source = "live_api" if has_live_pkts else ("timestream_audit" if audit_rows else ("report_only" if rep_active_days > 0 else "none"))
             cls_name = (a.get("assetClassName") or "Other").strip()
             tank_est = max(
                 float(a.get("assetCapacity") or 0),
@@ -496,17 +567,23 @@ async def get_wcl_fuel(
                 "engineIdleSec": int(float(s.get("engineIdleTime") or 0)),
                 "engineOffSec": int(float(s.get("engineOffTime") or 0)),
                 "fuelMileage": round(float(s.get("fuelMileage") or 0), 2),
-                "imei": cm.get("IMEI", ""),
+                "imei": cm.get("IMEI") or str(a.get("imeiNumber") or "").strip(),
                 "systemVoltage": cm.get("System", "24V"),
                 "whereToSet": cm.get("Where to Set", ""),
                 "voltageSetup": cm.get("Current Setup (Inferred)", ""),
                 "recommendedCutoff": cm.get("Set Cutoff To", ""),
-                "lastSeen": cm.get("Last Seen", ""),
+                "lastSeen": lt.get("lastSeen") or cm.get("Last Seen", ""),
                 "telemetry": {
                     "vendor": r10.get("vendor") or r7s.get("vendor") or r365.get("vendor") or "Omnicomm",
-                    "rows7d": r7s.get("rows_7d") or r7v.get("pts_7d") or r10.get("records") or r365.get("records") or "",
-                    "activeDays7d": r7s.get("active_days_7d") or "",
-                    "spanHours": r10.get("span_hours") or "",
+                    "packetSource": pkt_source,
+                    "rows7d": live_rows if has_live_pkts else audit_rows,
+                    "activeDays7d": live_act_days if live_act_days > 0 else audit_act_days,
+                    "spanHours": lt.get("spanHours") if (has_live_pkts and lt.get("spanHours")) else audit_span,
+                    "ignFlips": lt.get("ignFlips") if has_live_pkts else None,
+                    "flipsPerDay": lt.get("flipsPerDay") if (has_live_pkts and lt.get("flipsPerDay") is not None) else audit_flips,
+                    "auditRows7d": audit_rows,
+                    "auditActiveDays7d": audit_act_days,
+                    "auditFlipsPerDay": audit_flips,
                     "minV": r7s.get("min_v") or "",
                     "maxV": r7s.get("max_v") or "",
                     "restVBand": r7v.get("resting_v_p10_p95") or r10.get("rest_v_p10_p95") or r365.get("rest_v") or "",
@@ -519,7 +596,6 @@ async def get_wcl_fuel(
                     "parkPts": r10.get("park_pts") or r365.get("park_pts") or "",
                     "spdGt1Cnt": r7s.get("spd_gt1_cnt") or "",
                     "maxSpd": r7s.get("max_spd") or "",
-                    "flipsPerDay": r10.get("flips_per_day") or "",
                     "verdict": r10.get("verdict") or r365.get("verdict") or "",
                     "reason": r10.get("reason") or r365.get("cutoff_action") or "",
                 },
@@ -1101,6 +1177,53 @@ async def get_raw_packets(
         intervals_sorted = sorted(intervals)
         median_int = round(intervals_sorted[len(intervals_sorted) // 2], 1) if intervals_sorted else 0.0
 
+        # Live packet, active-day, ignition-flip, GPS motion, and Status A/N health metrics
+        active_days_set = {p["ts"][:10] for p in packets if p.get("ts")}
+        active_days_cnt = len(active_days_set)
+        span_hours = round((packets[-1]["tsMs"] - packets[0]["tsMs"]) / 3_600_000.0, 1) if len(packets) >= 2 else 0.0
+
+        ign_tr_cnt = max(0, len(extract_ign_transitions([[p[0], p[1]] for p in raw_ign])) - 1)
+        ign_flips_source = "omnicomm_ign"
+        if not raw_ign and gps_pts:
+            # Fallback to GPS Status A <-> N transitions when ignitionData series is absent
+            st_seq = [[g["ms"], 1 if g.get("status") == "A" else 0] for g in gps_pts if g.get("status") in ("A", "N")]
+            if st_seq:
+                ign_tr_cnt = max(0, len(extract_ign_transitions(st_seq)) - 1)
+                ign_flips_source = "gps_status"
+        flips_per_day = round(ign_tr_cnt / max(1, active_days_cnt), 1) if total_pkts else 0.0
+
+        spd_gt1_cnt = sum(1 for g in gps_pts if (g.get("speed") or 0.0) > 1.0)
+        mov_pts_cnt = sum(1 for g in gps_pts if (g.get("speed") or 0.0) >= 2.0)
+        park_pts_cnt = len(gps_pts) - mov_pts_cnt
+        max_spd_kph = (
+            round(max((float(g["speed"]) for g in gps_pts if g.get("speed") is not None), default=0.0), 1)
+            if gps_pts
+            else None
+        )
+        status_pts = [g for g in gps_pts if g.get("status") in ("A", "N")]
+        pct_status_a = (
+            round(100.0 * sum(1 for g in status_pts if g["status"] == "A") / len(status_pts), 1)
+            if status_pts
+            else None
+        )
+        mov_status_pts = [g for g in status_pts if (g.get("speed") or 0.0) > 1.0]
+        park_status_pts = [g for g in status_pts if (g.get("speed") or 0.0) <= 1.0]
+        status_a_mov_pct = (
+            round(100.0 * sum(1 for g in mov_status_pts if g["status"] == "A") / len(mov_status_pts), 1)
+            if mov_status_pts
+            else None
+        )
+        status_a_park_pct = (
+            round(100.0 * sum(1 for g in park_status_pts if g["status"] == "A") / len(park_status_pts), 1)
+            if park_status_pts
+            else None
+        )
+        pct_status_n_when_mov = (
+            round(100.0 * sum(1 for g in mov_status_pts if g["status"] == "N") / len(mov_status_pts), 1)
+            if mov_status_pts
+            else None
+        )
+
         summary = {
             "streamType": stream_type,
             "totalFuelPackets": len(raw_can),
@@ -1108,8 +1231,20 @@ async def get_raw_packets(
             "totalPackets": total_pkts,
             "returnedCount": len(out_packets),
             "truncated": truncated,
+            "activeDays": active_days_cnt,
+            "spanHours": span_hours,
             "gpsMatchedPct": round((matched_gps_cnt / max(1, total_pkts)) * 100.0, 1) if total_pkts else 0.0,
-            "ignTransitions": len(extract_ign_transitions([[p[0], p[1]] for p in raw_ign])),
+            "ignTransitions": ign_tr_cnt,
+            "ignFlipsSource": ign_flips_source,
+            "flipsPerDay": flips_per_day,
+            "movPts": mov_pts_cnt if gps_pts else None,
+            "parkPts": park_pts_cnt if gps_pts else None,
+            "spdGt1Cnt": spd_gt1_cnt if gps_pts else None,
+            "maxSpeedKph": max_spd_kph,
+            "pctStatusA": pct_status_a,
+            "statusAAtMovPct": status_a_mov_pct,
+            "statusAAtParkPct": status_a_park_pct,
+            "pctStatusNWhenMov": pct_status_n_when_mov,
             "minFuelL": round(min(fuel_vals), 1) if fuel_vals else None,
             "maxFuelL": round(max(fuel_vals), 1) if fuel_vals else None,
             "openFuelL": round(fuel_vals[0], 1) if fuel_vals else None,
