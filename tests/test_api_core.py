@@ -761,3 +761,195 @@ def test_probe_ceiling_clip_detection_and_no_false_positive_on_parked_asset():
     )
     assert pc_norm is None
     assert ends_norm == set()
+
+
+def test_live_fuel_hmr_engine_burn_refuel_drain_cutoff_and_rollforward():
+    """TC-02..TC-05 & TC-07: Live-Fuel HMR computes real burn hours, ignores refuels/drains/parking, and rolls forward Base HMR."""
+    from datetime import datetime, timezone
+    from core.hmr import compute_live_fuel_hmr, roll_forward_machine_hmr
+
+    t0 = int(datetime(2026, 12, 30, 6, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    # 1. 3.0 hours active burn at 20 L/hr (540 -> 480 L), then 2.0 hours flat parked at 480 L,
+    #    plus a +120 L refuel jump and a -25 L sudden drain spike (5 min -> 300 L/hr > cap)
+    pts = []
+    # 36 five-min intervals = 3.0 hrs burn (1.67 L drop per 5 min = 20 L/hr)
+    cur_f = 540.0
+    for i in range(37):
+        pts.append((t0 + i * 300_000, round(cur_f, 2)))
+        cur_f -= 1.67
+    # 24 five-min intervals = 2.0 hrs flat parked at 480 L
+    t_park = t0 + 37 * 300_000
+    for i in range(24):
+        pts.append((t_park + i * 300_000, 480.0))
+    # Sudden refuel +120 L -> 600 L, then sudden drain -25 L in 5 min (300 L/hr > max cap)
+    t_ev = t_park + 24 * 300_000
+    pts.append((t_ev, 600.0))
+    pts.append((t_ev + 300_000, 575.0))
+
+    res = compute_live_fuel_hmr(
+        pts,
+        max_physical_burn_lhr=40.0,
+        min_active_burn_lhr=3.0,
+        engine_on_sec=10 * 3600,  # Ignition stuck ON for 10h!
+        total_consumed_l=60.0,
+        win_start_date="2026-12-30",
+        win_end_date="2026-12-30",
+    )
+    assert 2.85 <= res["periodFuelHmrHrs"] <= 3.15
+    assert 19.0 <= res["fuelBurnRateLhr"] <= 21.5
+    assert res["alignmentStatus"] == "IGN_OVERCOUNT"
+    assert res["hmrVarianceHrs"] > 6.5
+
+    # 2. GPS-only / no LLS asset (ZAXIS 370GI-5 pattern) -> 0.0 hrs, NO_LLS_DATA, zero crashes
+    res_nolls = compute_live_fuel_hmr([], engine_on_sec=17 * 3600, total_consumed_l=0.0)
+    assert res_nolls["periodFuelHmrHrs"] == 0.0
+    assert res_nolls["alignmentStatus"] == "NO_LLS_DATA"
+
+    # 3. Cumulative Base HMR roll-forward (Base 4520.0 on Dec 26 + 5.0h Dec 26 + 6.5h Dec 27 -> Opening 4531.5 on Dec 28)
+    rolled = roll_forward_machine_hmr(
+        {"baseHmr": 4520.0, "baseDate": "2026-12-26", "notes": "Cab verified"},
+        {"2026-12-26": 5.0, "2026-12-27": 6.5, "2026-12-28": 4.2},
+        start_s="2026-12-28",
+        end_s="2026-12-28",
+        period_fuel_hrs=4.2,
+    )
+    assert rolled["hasBaseline"] is True
+    assert rolled["openingHmr"] == 4531.5
+    assert rolled["closingHmr"] == 4535.7
+
+
+def test_hmr_baselines_diesel_rate_and_export_reports_csv_xlsx(tmp_path, monkeypatch):
+    """TC-01, TC-06, TC-08..TC-11: Chhatarpur rate API, tenant-isolated Base HMR DB, and CSV + 3-sheet XLSX exports."""
+    import io
+    from datetime import datetime, timezone
+    from openpyxl import load_workbook
+    from app.main import _MOD as cortex_server
+
+    tc = TestClient(vercel_app)
+    hdr = _make_valid_session_hdr(tmp_path)
+    cortex_server._CACHE._store.clear()
+
+    # Auth guard checks (401 without token)
+    assert tc.get("/api/cortex/diesel-rate?city=chhatarpur").status_code == 401
+    assert tc.get("/api/cortex/hmr-baselines").status_code == 401
+    assert tc.get("/api/cortex/export-report?reportType=all&format=xlsx&startDate=2026-12-30&endDate=2026-12-30").status_code == 401
+
+    # Validation checks (422)
+    assert tc.post("/api/cortex/hmr-baselines", json={"assetId": 70533, "assetName": "CAT 336D2L-4", "baseHmr": -5, "baseDate": "2026-12-26"}, headers=hdr).status_code == 422
+    assert tc.get("/api/cortex/export-report?reportType=invalid&format=csv&startDate=2026-12-30&endDate=2026-12-30", headers=hdr).status_code == 422
+
+    # Save Base HMR for FortuneStonesAdmin -> persisted and isolated from WCLAdmin
+    today_s = datetime.now(cortex_server.IST_TZ).date().isoformat()
+    r_save = tc.post(
+        "/api/cortex/hmr-baselines",
+        json={"assetId": 70533, "assetName": "CAT HYDRAULIC EXCAVATOR -336D2L-4", "baseHmr": 4520.5, "baseDate": today_s, "notes": "Cab gauge"},
+        headers=hdr,
+    )
+    assert r_save.status_code == 200
+    assert r_save.json()["baseline"]["baseHmr"] == 4520.5
+    assert cortex_server.IAM_DB.list_hmr_baselines("WCLAdmin") == {}
+
+    # Mock upstream responses for deterministic export verification (includes leading-space CAT 336D2L-4!)
+    base_ms = int(datetime.strptime(f"{today_s} 05:30:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+    async def fake_request(method, path, params=None, json_body=None, incoming_auth=None):
+        if path == "/omnicomm/omnicomm-asset":
+            return [{
+                "id": 70533,
+                "name": " CAT HYDRAULIC EXCAVATOR -336D2L-4",
+                "siteName": "Kathera",
+                "assetClassName": "Excavator general",
+                "assetCapacity": 10.0,
+                "isFuelSensorInstalled": True,
+                "imeiNumber": None,
+            }]
+        if path == "/asset":
+            return [{"id": 70533, "name": " CAT HYDRAULIC EXCAVATOR -336D2L-4", "imeiNumber": "1204006855"}]
+        if path == "/site/":
+            return [{"id": 7615, "name": "Kathera"}]
+        if path == "/omnicomm/dashboard-summary":
+            return [{
+                "assetName": " CAT HYDRAULIC EXCAVATOR -336D2L-4",
+                "initialFuelLevel": 542.0,
+                "currentFuelLevel": 600.0,
+                "netChange": 57.0,
+                "totalFuelConsumption": 40.0,
+                "avgHourlyConsumption": 4.0,
+                "refuelingCount": 1,
+                "refuelingTotal": 57.0,
+                "engineOnTime": 36000,
+                "engineIdleTime": 0,
+                "engineOffTime": 50400,
+            }]
+        if path == "/omnicomm/fuel-events":
+            return [{
+                "vehicle": " CAT HYDRAULIC EXCAVATOR -336D2L-4",
+                "startTime": f"{today_s} 05:33:21",
+                "endTime": f"{today_s} 05:36:51",
+                "event": "Refueling",
+                "volume": 56.8,
+                "address": "MD1605, Ranipura, Kathara, Chhatarpur, MP",
+            }]
+        if path == "/omnicomm/fuel-consumption-report":
+            return {
+                " CAT HYDRAULIC EXCAVATOR -336D2L-4": [
+                    {"date": today_s, "initialVolume": 542.8, "refuelingVolume": 57.0, "drainingVolume": 0.0, "actualConsumption": 40.0, "finalVolume": 600.0, "engineOperationTime": "00:10:00:00"}
+                ]
+            }
+        if path == "/omnicomm/chartData":
+            pts = [
+                [base_ms, 543.2],
+                [base_ms + 180_000, 565.0],
+                [base_ms + 360_000, 599.2],
+                [base_ms + 410_000, 600.0],
+            ] + [[base_ms + 410_000 + 60_000 * i, 600.0] for i in range(1, 15)]
+            # Plus 1 hour of active burn (600 -> 580 L over 12 five-min buckets)
+            t_b = base_ms + 410_000 + 15 * 60_000
+            for j in range(1, 13):
+                pts.append([t_b + j * 300_000, round(600.0 - j * 1.67, 2)])
+            return {" CAT HYDRAULIC EXCAVATOR -336D2L-4": {"canData": pts, "ignitionData": [[base_ms, 1]]}}
+        if path == "/map/asset-locations":
+            return {"70533": {"timestamp": f"{today_s} 05:30:00", "vehicleStatus": "ACTIVE", "latestSpeed": 0.0}}
+        return []
+
+    monkeypatch.setattr(cortex_server.client, "request", fake_request)
+
+    # 1. Refuel CSV export (must include trimmed name & Max Cap 600 L note!)
+    r_ref = tc.get(f"/api/cortex/export-report?reportType=refuel&format=csv&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
+    assert r_ref.status_code == 200
+    assert "text/csv" in r_ref.headers["content-type"]
+    ref_txt = r_ref.content.decode("utf-8-sig")
+    assert "CAT HYDRAULIC EXCAVATOR -336D2L-4" in ref_txt
+    assert "Max Cap 600 L" in ref_txt
+    assert "56.8" in ref_txt
+
+    # 2. Consumption CSV export (must include real IMEI 1204006855 & daily breakdown!)
+    r_con = tc.get(f"/api/cortex/export-report?reportType=consumption&format=csv&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
+    assert r_con.status_code == 200
+    con_txt = r_con.content.decode("utf-8-sig")
+    assert "1204006855" in con_txt
+    assert "Daily Per-Equipment Breakdown" in con_txt
+
+    # 3. Machine HMR CSV export (must show Base HMR 4520.5 -> Closing HMR ~4521.5!)
+    r_hmr = tc.get(f"/api/cortex/export-report?reportType=hmr&format=csv&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
+    assert r_hmr.status_code == 200
+    hmr_txt = r_hmr.content.decode("utf-8-sig")
+    assert "4520.5" in hmr_txt
+    assert "4521." in hmr_txt
+
+    # 4. Complete 3-Sheet Excel Workbook (.xlsx)
+    r_xl = tc.get(f"/api/cortex/export-report?reportType=all&format=xlsx&startDate={today_s}&endDate={today_s}&dieselRate=100.97&rateLabel=Chhatarpur%20(MP)", headers=hdr)
+    assert r_xl.status_code == 200
+    assert "spreadsheetml.sheet" in r_xl.headers["content-type"]
+    wb = load_workbook(io.BytesIO(r_xl.content))
+    assert wb.sheetnames == ["Consumption Report", "Refuel Report", "Machine HMR"]
+    assert wb["Refuel Report"].max_row >= 6
+    assert wb["Machine HMR"].max_row >= 6
+
+    # 5. Live Diesel Rate API endpoint (Chhatarpur) returns valid INR rate
+    r_rate = tc.get("/api/cortex/diesel-rate?city=chhatarpur", headers=hdr)
+    assert r_rate.status_code == 200
+    rj = r_rate.json()
+    assert rj["city"] == "chhatarpur"
+    assert rj["label"] == "Chhatarpur (MP)"
+    assert 70.0 <= float(rj["rateInr"]) <= 140.0

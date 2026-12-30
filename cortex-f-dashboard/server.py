@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import time
 import uuid
@@ -13,10 +14,11 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DASH_DIR = Path(__file__).resolve().parent
@@ -36,6 +38,13 @@ from core.class_profiles import (  # noqa: E402
 )
 from core.iam_db import IAMDatabase  # noqa: E402
 from core.iam_routes import build_iam_router  # noqa: E402
+from core.exporter import (  # noqa: E402
+    build_consumption_rows,
+    build_hmr_rows,
+    build_refuel_rows,
+    render_csv_bytes,
+    render_xlsx_bytes,
+)
 from core.forensics import (  # noqa: E402
     classify_raw_packet_spikes,
     detect_raw_chart_drains,
@@ -44,9 +53,11 @@ from core.forensics import (  # noqa: E402
     make_drain_case_key,
     shift_from_clock,
 )
+from core.hmr import compute_live_fuel_hmr, roll_forward_machine_hmr  # noqa: E402
 from core.schemas import (  # noqa: E402
     DrainCaseReviewRequest,
     GeofenceCreate,
+    HmrBaselineUpsertRequest,
     LoginRequest,
     MapTripsRequest,
     PatternFeedbackRequest,
@@ -556,6 +567,7 @@ async def get_wcl_fuel(
         live_telem_by_key: dict[str, dict] = {}
         live_all_can_by_key: dict[str, list[tuple[int, float]]] = {}
         live_win_can_by_key: dict[str, list[tuple[int, float]]] = {}
+        live_all_ign_by_key: dict[str, list[tuple[int, int]]] = {}
         if isinstance(live_cd, dict):
             for cd_name, cd_entry in live_cd.items():
                 if not isinstance(cd_entry, dict):
@@ -574,12 +586,16 @@ async def get_wcl_fuel(
                 can_pts = [p for p in all_can if win_start_ms <= p[0] <= win_end_ms]
                 live_all_can_by_key[ck_up] = all_can
                 live_win_can_by_key[ck_up] = can_pts
-                ign_pts = [
-                    (int(float(p[0])), int(float(p[1]) > 0))
-                    for p in (cd_entry.get("ignitionData") or [])
-                    if isinstance(p, (list, tuple)) and len(p) >= 2 and win_start_ms <= float(p[0]) <= win_end_ms
-                ]
-                ign_pts.sort(key=lambda x: x[0])
+                all_ign = sorted(
+                    [
+                        (int(float(p[0])), int(float(p[1]) > 0))
+                        for p in (cd_entry.get("ignitionData") or [])
+                        if isinstance(p, (list, tuple)) and len(p) >= 2
+                    ],
+                    key=lambda x: x[0],
+                )
+                live_all_ign_by_key[ck_up] = all_ign
+                ign_pts = [p for p in all_ign if win_start_ms <= p[0] <= win_end_ms]
                 day_set = {
                     datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
                     for ts, _ in can_pts
@@ -636,6 +652,24 @@ async def get_wcl_fuel(
         probe_ceiling_by_key: dict[str, dict] = {}
         clipped_refuel_ends_by_key: dict[str, set[int]] = {}
 
+        # Load saved per-machine physical Base HMR baselines + cached historical daily live-fuel HMR
+        try:
+            hmr_baselines_by_id = IAM_DB.list_hmr_baselines(scope)
+            persisted_daily_hmr_by_id = IAM_DB.list_daily_fuel_hmr(scope)
+        except Exception:
+            hmr_baselines_by_id = {}
+            persisted_daily_hmr_by_id = {}
+        # Optional cached /asset join so real IMEIs (e.g. 1204006847) show consistently in Command Center & Exports
+        imei_by_asset_id: dict[int, str] = {}
+        try:
+            all_assets_meta, _ = await _get_all_assets_and_sites(authorization)
+            for am_item in all_assets_meta:
+                if isinstance(am_item, dict) and am_item.get("id") and am_item.get("imeiNumber"):
+                    imei_by_asset_id[int(am_item["id"])] = str(am_item["imeiNumber"]).strip()
+        except Exception:
+            pass
+        daily_hmr_to_persist: list[tuple[int, str, float]] = []
+
         merged_assets = []
         for a in assets:
             nm = (a.get("name") or "").strip()
@@ -688,6 +722,51 @@ async def get_wcl_fuel(
                 probe_ceiling_by_key[k] = p_ceil
             if clipped_ends:
                 clipped_refuel_ends_by_key[k] = clipped_ends
+
+            # Compute Live-Fuel Machine HMR + cumulative roll-forward against physical Base HMR
+            aid_int = int(a.get("id") or 0)
+            min_active_burn = 1.5 if float(drain_prof.get("maxPhysicalBurnLhr") or 40.0) <= 25.0 else 3.0
+            hmr_live = compute_live_fuel_hmr(
+                live_all_can_by_key.get(k, []),
+                ign_pts=live_all_ign_by_key.get(k, []),
+                max_physical_burn_lhr=float(drain_prof.get("maxPhysicalBurnLhr") or 45.0),
+                min_active_burn_lhr=min_active_burn,
+                engine_on_sec=float(s.get("engineOnTime") or 0),
+                total_consumed_l=float(s.get("totalFuelConsumption") or 0),
+                probe_ceiling=p_ceil,
+                win_start_date=start_s,
+                win_end_date=end_s,
+            )
+            # Merge live-computed daily fuel HMR with persisted Neon/SQLite history for multi-week roll-forward
+            merged_daily_hmr = dict(persisted_daily_hmr_by_id.get(aid_int, {}))
+            for d_iso, hrs_v in (hmr_live.get("dailyFuelHmr") or {}).items():
+                if hrs_v > 0:
+                    merged_daily_hmr[d_iso] = max(float(merged_daily_hmr.get(d_iso, 0.0)), float(hrs_v))
+                    if aid_int > 0:
+                        daily_hmr_to_persist.append((aid_int, d_iso, float(merged_daily_hmr[d_iso])))
+            # Re-aggregate period hours across merged daily map if selected window extends past live_cd lookback
+            merged_period_hrs = round(
+                sum(hrs for d_iso, hrs in merged_daily_hmr.items() if start_s <= d_iso <= end_s),
+                2,
+            )
+            if merged_period_hrs > float(hmr_live.get("periodFuelHmrHrs") or 0.0):
+                hmr_live["periodFuelHmrHrs"] = merged_period_hrs
+                hmr_live["dailyFuelHmr"] = {d: v for d, v in sorted(merged_daily_hmr.items()) if start_s <= d <= end_s}
+                cons_pos = max(0.0, float(s.get("totalFuelConsumption") or 0.0))
+                if merged_period_hrs >= 0.25 and cons_pos > 0:
+                    hmr_live["fuelBurnRateLhr"] = round(cons_pos / merged_period_hrs, 2)
+                hmr_live["hmrVarianceHrs"] = round(float(hmr_live["ignitionHrs"]) - merged_period_hrs, 2)
+
+            hmr_roll = roll_forward_machine_hmr(
+                hmr_baselines_by_id.get(aid_int),
+                merged_daily_hmr,
+                start_s=start_s,
+                end_s=end_s,
+                period_fuel_hrs=float(hmr_live.get("periodFuelHmrHrs") or 0.0),
+            )
+            hmr_obj = {**hmr_live, **hmr_roll}
+            resolved_imei = cm.get("IMEI") or str(a.get("imeiNumber") or "").strip() or imei_by_asset_id.get(aid_int, "")
+            is_cogn_imei = resolved_imei.isdigit() and len(resolved_imei) == 10 and resolved_imei.startswith("1204")
             loc_entry = asset_locations_map.get(str(a.get("id") or ""))
             if not isinstance(loc_entry, dict):
                 loc_entry = {}
@@ -718,6 +797,7 @@ async def get_wcl_fuel(
                 "capacity": a.get("assetCapacity") or 0,
                 "drainProfile": drain_prof,
                 "probeCeiling": p_ceil,
+                "hmr": hmr_obj,
                 "isFuelSensorInstalled": bool(a.get("isFuelSensorInstalled")),
                 "initialFuelLevel": round(float(s.get("initialFuelLevel") or 0), 1),
                 "currentFuelLevel": round(float(s.get("currentFuelLevel") or 0), 1),
@@ -732,14 +812,14 @@ async def get_wcl_fuel(
                 "engineIdleSec": int(float(s.get("engineIdleTime") or 0)),
                 "engineOffSec": int(float(s.get("engineOffTime") or 0)),
                 "fuelMileage": round(float(s.get("fuelMileage") or 0), 2),
-                "imei": cm.get("IMEI") or str(a.get("imeiNumber") or "").strip(),
+                "imei": resolved_imei,
                 "systemVoltage": cm.get("System", "24V"),
                 "whereToSet": cm.get("Where to Set", ""),
                 "voltageSetup": cm.get("Current Setup (Inferred)", ""),
                 "recommendedCutoff": cm.get("Set Cutoff To", ""),
                 "lastSeen": lt.get("lastSeen") or loc_last_seen or cm.get("Last Seen", ""),
                 "telemetry": {
-                    "vendor": r10.get("vendor") or r7s.get("vendor") or r365.get("vendor") or "Omnicomm",
+                    "vendor": r10.get("vendor") or r7s.get("vendor") or r365.get("vendor") or ("COGN" if is_cogn_imei else "Omnicomm"),
                     "packetSource": pkt_source,
                     "rows7d": live_rows if has_live_pkts else audit_rows,
                     "activeDays7d": live_act_days if live_act_days > 0 else audit_act_days,
@@ -767,6 +847,13 @@ async def get_wcl_fuel(
                     "reason": r10.get("reason") or r365.get("cutoff_action") or "",
                 },
             })
+
+        # Persist freshly computed daily live-fuel HMR rows in background-safe manner for multi-week roll-forward
+        if daily_hmr_to_persist:
+            try:
+                IAM_DB.save_daily_fuel_hmr_batch(scope, daily_hmr_to_persist)
+            except Exception:
+                pass
 
         # Build enriched Refueling Progress & Dispense Log (handles trimmed names & live events missing startTime)
         asset_by_key = {a["name"].strip().upper(): a for a in merged_assets if a.get("name")}
@@ -938,6 +1025,167 @@ async def get_wcl_fuel(
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Upstream Cognecto API error: {exc}") from exc
+
+
+_DIESEL_CITY_CATALOG: dict[str, dict] = {
+    "chhatarpur": {"label": "Chhatarpur (MP)", "slug": "chhatarpur", "fallback": 100.97},
+    "nagpur": {"label": "Nagpur (MH)", "slug": "nagpur", "fallback": 98.38},
+    "chhindwara": {"label": "Chhindwara (MP)", "slug": "chhindwara", "fallback": 93.92},
+    "mumbai": {"label": "Mumbai (MH)", "slug": "mumbai", "fallback": 92.15},
+    "bhubaneswar": {"label": "Bhubaneswar (OD)", "slug": "bhubaneswar", "fallback": 92.55},
+    "new-delhi": {"label": "New Delhi", "slug": "new-delhi", "fallback": 87.67},
+}
+
+
+@app.get("/api/cortex/diesel-rate")
+async def get_live_diesel_rate(
+    city: str = Query(default="chhatarpur", description="City key e.g. chhatarpur, nagpur, chhindwara, mumbai, bhubaneswar, new-delhi"),
+    refresh: bool = Query(default=False),
+    auth: AuthContext = Depends(require_auth),
+):
+    """Fetch live daily India diesel benchmark (INR/L) for a city via server-side API (no browser CORS issues)."""
+    ck_city = re.sub(r"[^a-z0-9-]+", "-", (city or "chhatarpur").strip().lower()).strip("-") or "chhatarpur"
+    meta = _DIESEL_CITY_CATALOG.get(ck_city, {"label": ck_city.replace("-", " ").title(), "slug": ck_city, "fallback": 98.38})
+    cache_key = f"diesel_rate:{ck_city}"
+
+    async def _fetch_live():
+        slug = meta["slug"]
+        hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
+        sources = [
+            ("Goodreturns IOCL", f"https://www.goodreturns.in/diesel-price-in-{slug}.html"),
+            ("DriveSpark IOCL", f"https://www.drivespark.com/diesel-price-in-{slug}/"),
+        ]
+        found_rate = None
+        found_src = "IOCL Cached Benchmark"
+        async with httpx.AsyncClient(timeout=4.5, follow_redirects=True, headers=hdrs) as hc:
+            for src_name, url in sources:
+                try:
+                    r = await hc.get(url)
+                    if r.status_code == 200 and r.text:
+                        m = re.search(r"(?:₹|Rs\.?|INR)\s*([789][0-9]\.\d{2}|1[0-3][0-9]\.\d{2})", r.text)
+                        if m:
+                            val = float(m.group(1))
+                            if 70.0 <= val <= 140.0:
+                                found_rate = round(val, 2)
+                                found_src = src_name
+                                break
+                except Exception:
+                    continue
+        return {
+            "city": ck_city,
+            "label": meta["label"],
+            "rateInr": found_rate if found_rate is not None else meta["fallback"],
+            "liveFetched": found_rate is not None,
+            "source": found_src,
+            "updatedIst": datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M IST"),
+            "cities": [
+                {"city": k, "label": v["label"], "fallback": v["fallback"]}
+                for k, v in _DIESEL_CITY_CATALOG.items()
+            ],
+        }
+
+    payload, from_cache = await _CACHE.coalesce(cache_key, _fetch_live, ttl=21600.0, refresh=refresh)
+    return {**payload, "fromCache": from_cache}
+
+
+@app.get("/api/cortex/hmr-baselines")
+async def list_hmr_baselines(auth: AuthContext = Depends(require_auth)):
+    """List saved physical machine Base HMR readings for the authenticated customer tenant."""
+    return {
+        "tenant": auth.tenant,
+        "baselines": list(IAM_DB.list_hmr_baselines(auth.tenant).values()),
+    }
+
+
+@app.post("/api/cortex/hmr-baselines")
+async def upsert_hmr_baseline(
+    body: HmrBaselineUpsertRequest,
+    auth: AuthContext = Depends(require_auth),
+):
+    """Save or update a machine's physical Base HMR reading (persisted in Neon Postgres / SQLite)."""
+    saved = IAM_DB.upsert_hmr_baseline(
+        tenant=auth.tenant,
+        asset_id=body.assetId,
+        asset_name=body.assetName,
+        base_hmr=body.baseHmr,
+        base_date=body.baseDate.isoformat(),
+        notes=body.notes,
+        updated_by=auth.full_name or auth.phone or auth.tenant,
+    )
+    # Invalidate cached wcl-fuel snapshots for this tenant so roll-forward reflects immediately
+    prefix = f"wcl_fuel:{auth.tenant}:"
+    for k in [k for k in list(_CACHE._store.keys()) if str(k).startswith(prefix)]:
+        _CACHE._store.pop(k, None)
+    return {"ok": True, "baseline": saved}
+
+
+@app.get("/api/cortex/export-report")
+async def export_cortex_report(
+    reportType: str = Query(default="all", description="all | refuel | consumption | hmr"),
+    format: str = Query(default="xlsx", description="xlsx | csv"),
+    startDate: date = Query(..., description="YYYY-MM-DD"),
+    endDate: date = Query(..., description="YYYY-MM-DD"),
+    dieselRate: float = Query(default=98.38, gt=10.0, le=500.0),
+    rateLabel: str = Query(default="Benchmark", max_length=64),
+    site: str = Query(default="", max_length=120),
+    assetClass: str = Query(default="", max_length=120),
+    auth: AuthContext = Depends(require_auth),
+):
+    """Download formatted Refuel, Consumption, or Machine HMR reports (CSV or 3-sheet Excel .xlsx)."""
+    rt = (reportType or "all").strip().lower()
+    fmt = (format or "xlsx").strip().lower()
+    if rt not in ("all", "refuel", "consumption", "hmr"):
+        raise HTTPException(status_code=422, detail="reportType must be one of: all, refuel, consumption, hmr")
+    if fmt not in ("xlsx", "csv"):
+        raise HTTPException(status_code=422, detail="format must be xlsx or csv")
+    if rt == "all" and fmt == "csv":
+        fmt = "xlsx"
+
+    start_s, end_s = validate_date_window(startDate, endDate)
+    payload = await get_wcl_fuel(startDate=startDate, endDate=endDate, refresh=False, auth=auth)
+    tenant_lbl = auth.customer_name or auth.tenant or "CortexF"
+    safe_tenant = re.sub(r"[^A-Za-z0-9_-]+", "_", tenant_lbl).strip("_") or "Fleet"
+    date_tag = start_s if start_s == end_s else f"{start_s}_to_{end_s}"
+
+    if fmt == "xlsx":
+        data_bytes = render_xlsx_bytes(
+            report_type=rt,
+            payload=payload,
+            tenant_label=tenant_lbl,
+            start_s=start_s,
+            end_s=end_s,
+            diesel_rate=dieselRate,
+            rate_label=rateLabel,
+            site=site,
+            asset_class=assetClass,
+        )
+        fname = f"CortexF_{safe_tenant}_{rt}_report_{date_tag}.xlsx"
+        return Response(
+            content=data_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    gen_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M IST")
+    meta = [
+        [f"Cortex-F {rt.title()} Report", f"Tenant: {tenant_lbl}", f"Window: {start_s} to {end_s}", f"Diesel Rate: INR {dieselRate:.2f}/L ({rateLabel})", f"Generated: {gen_ist}"]
+    ]
+    if rt == "refuel":
+        h, r = build_refuel_rows(payload, diesel_rate=dieselRate, site=site, asset_class=assetClass)
+        csv_bytes = render_csv_bytes(h, r, meta_lines=meta)
+    elif rt == "consumption":
+        sh, sr, dh, dr = build_consumption_rows(payload, diesel_rate=dieselRate, site=site, asset_class=assetClass)
+        csv_bytes = render_csv_bytes(sh, sr, meta_lines=meta, secondary_title="Daily Per-Equipment Breakdown", secondary_headers=dh, secondary_rows=dr)
+    else:
+        hh, hr, hdh, hdr = build_hmr_rows(payload, diesel_rate=dieselRate, site=site, asset_class=assetClass)
+        csv_bytes = render_csv_bytes(hh, hr, meta_lines=meta, secondary_title="Daily Live-Fuel HMR Breakdown", secondary_headers=hdh, secondary_rows=hdr)
+
+    fname = f"CortexF_{safe_tenant}_{rt}_report_{date_tag}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @app.get("/api/cortex/asset-curve")

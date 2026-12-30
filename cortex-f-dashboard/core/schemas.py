@@ -184,3 +184,19 @@ class DrainCaseReviewRequest(BaseModel):
         "UNDER_INVESTIGATION",
     ] = "UNDER_INVESTIGATION"
     notes: str = Field(default="", max_length=1000)
+
+
+class HmrBaselineUpsertRequest(BaseModel):
+    assetId: int = Field(..., gt=0)
+    assetName: str = Field(..., min_length=1, max_length=160)
+    baseHmr: float = Field(..., ge=0.0, le=500000.0)
+    baseDate: date = Field(..., description="YYYY-MM-DD when physical HMR was read (opening of day)")
+    notes: str = Field(default="", max_length=240)
+
+    @field_validator("assetName")
+    @classmethod
+    def strip_asset_name(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("assetName cannot be blank")
+        return s

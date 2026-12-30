@@ -240,6 +240,30 @@ class IAMDatabase:
                 detected_at {flt} NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS asset_hmr_baselines (
+                tenant TEXT NOT NULL,
+                asset_id INTEGER NOT NULL,
+                asset_name TEXT NOT NULL,
+                base_hmr {flt} NOT NULL,
+                base_date TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                updated_by TEXT DEFAULT '',
+                updated_at {flt} NOT NULL,
+                PRIMARY KEY (tenant, asset_id)
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS asset_daily_fuel_hmr (
+                tenant TEXT NOT NULL,
+                asset_id INTEGER NOT NULL,
+                date_iso TEXT NOT NULL,
+                fuel_hmr_hrs {flt} NOT NULL,
+                updated_at {flt} NOT NULL,
+                PRIMARY KEY (tenant, asset_id, date_iso)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_daily_hmr_tenant_asset ON asset_daily_fuel_hmr(tenant, asset_id, date_iso)",
             "CREATE INDEX IF NOT EXISTS idx_live_drains_tenant_date ON live_detected_drains(tenant, date_iso)",
             "CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_sessions_customer_status ON sessions(customer_id, status)",
@@ -1746,3 +1770,128 @@ class IAMDatabase:
                 "sessions": sessions_out,
                 "auditEvents": audits_out,
             }
+
+    # ==================== MACHINE HMR BASELINES & DAILY LIVE-FUEL HMR CACHE ====================
+
+    def list_hmr_baselines(self, tenant: str) -> dict[int, dict[str, Any]]:
+        t = (tenant or "default").strip()
+        with self._conn() as conn:
+            rows = self._fetchall(
+                conn,
+                """
+                SELECT asset_id, asset_name, base_hmr, base_date, notes, updated_by, updated_at
+                FROM asset_hmr_baselines
+                WHERE tenant = ?
+                """,
+                (t,),
+            )
+        out: dict[int, dict[str, Any]] = {}
+        for r in rows:
+            aid = int(r["asset_id"])
+            out[aid] = {
+                "assetId": aid,
+                "assetName": str(r["asset_name"]),
+                "baseHmr": round(float(r["base_hmr"]), 2),
+                "baseDate": str(r["base_date"])[:10],
+                "notes": str(r.get("notes") or ""),
+                "updatedBy": str(r.get("updated_by") or ""),
+                "updatedAtIst": _fmt_ist(r.get("updated_at")),
+            }
+        return out
+
+    def upsert_hmr_baseline(
+        self,
+        *,
+        tenant: str,
+        asset_id: int,
+        asset_name: str,
+        base_hmr: float,
+        base_date: str,
+        notes: str = "",
+        updated_by: str = "",
+    ) -> dict[str, Any]:
+        t = (tenant or "default").strip()
+        now = _now_ts()
+        with self._conn() as conn:
+            if self.is_postgres:
+                self._exec(
+                    conn,
+                    """
+                    INSERT INTO asset_hmr_baselines
+                        (tenant, asset_id, asset_name, base_hmr, base_date, notes, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (tenant, asset_id) DO UPDATE SET
+                        asset_name = EXCLUDED.asset_name,
+                        base_hmr = EXCLUDED.base_hmr,
+                        base_date = EXCLUDED.base_date,
+                        notes = EXCLUDED.notes,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (t, int(asset_id), asset_name.strip(), float(base_hmr), base_date[:10], notes.strip(), updated_by.strip(), now),
+                )
+            else:
+                self._exec(
+                    conn,
+                    """
+                    INSERT OR REPLACE INTO asset_hmr_baselines
+                        (tenant, asset_id, asset_name, base_hmr, base_date, notes, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (t, int(asset_id), asset_name.strip(), float(base_hmr), base_date[:10], notes.strip(), updated_by.strip(), now),
+                )
+        return {
+            "assetId": int(asset_id),
+            "assetName": asset_name.strip(),
+            "baseHmr": round(float(base_hmr), 2),
+            "baseDate": base_date[:10],
+            "notes": notes.strip(),
+            "updatedBy": updated_by.strip(),
+            "updatedAtIst": _fmt_ist(now),
+        }
+
+    def save_daily_fuel_hmr_batch(self, tenant: str, entries: list[tuple[int, str, float]]) -> None:
+        if not entries:
+            return
+        t = (tenant or "default").strip()
+        now = _now_ts()
+        with self._conn() as conn:
+            for aid, d_iso, hrs in entries:
+                if self.is_postgres:
+                    self._exec(
+                        conn,
+                        """
+                        INSERT INTO asset_daily_fuel_hmr (tenant, asset_id, date_iso, fuel_hmr_hrs, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT (tenant, asset_id, date_iso) DO UPDATE SET
+                            fuel_hmr_hrs = GREATEST(asset_daily_fuel_hmr.fuel_hmr_hrs, EXCLUDED.fuel_hmr_hrs),
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        (t, int(aid), str(d_iso)[:10], float(hrs), now),
+                    )
+                else:
+                    self._exec(
+                        conn,
+                        """
+                        INSERT INTO asset_daily_fuel_hmr (tenant, asset_id, date_iso, fuel_hmr_hrs, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(tenant, asset_id, date_iso) DO UPDATE SET
+                            fuel_hmr_hrs = MAX(asset_daily_fuel_hmr.fuel_hmr_hrs, excluded.fuel_hmr_hrs),
+                            updated_at = excluded.updated_at
+                        """,
+                        (t, int(aid), str(d_iso)[:10], float(hrs), now),
+                    )
+
+    def list_daily_fuel_hmr(self, tenant: str) -> dict[int, dict[str, float]]:
+        t = (tenant or "default").strip()
+        with self._conn() as conn:
+            rows = self._fetchall(
+                conn,
+                "SELECT asset_id, date_iso, fuel_hmr_hrs FROM asset_daily_fuel_hmr WHERE tenant = ?",
+                (t,),
+            )
+        out: dict[int, dict[str, float]] = {}
+        for r in rows:
+            aid = int(r["asset_id"])
+            out.setdefault(aid, {})[str(r["date_iso"])[:10]] = round(float(r["fuel_hmr_hrs"] or 0.0), 2)
+        return out
