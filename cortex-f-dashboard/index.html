@@ -2069,83 +2069,88 @@
       background: var(--cx-surface);
       border: 1px solid var(--cx-border);
       border-radius: var(--cx-radius-panel);
-      padding: 16px 20px;
-      margin-bottom: 16px;
+      padding: 11px 16px;
+      margin-bottom: 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px;
       flex-wrap: wrap;
     }
     .rep-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-      margin-bottom: 16px;
+      gap: 12px;
+      margin-bottom: 12px;
     }
     @media (max-width: 1120px) { .rep-grid { grid-template-columns: 1fr; } }
     .rep-card {
       background: var(--cx-surface);
       border: 1px solid var(--cx-border);
       border-radius: var(--cx-radius-panel);
-      padding: 16px 18px;
+      padding: 12px 14px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 12px;
+      gap: 9px;
+      cursor: pointer;
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .rep-card:hover {
       border-color: var(--cx-border-strong);
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05);
+    }
+    .rep-card.active {
+      border-color: var(--cx-primary);
+      box-shadow: 0 0 0 1px rgba(91, 92, 246, 0.18);
     }
     .rep-card-head {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
     }
     .rep-ico {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
     }
     .rep-desc {
-      font-size: 12px;
-      line-height: 1.5;
+      font-size: 11.5px;
+      line-height: 1.4;
       color: var(--cx-text-muted);
-    }
-    .rep-cols-tag {
-      font-size: 11px;
-      line-height: 1.45;
-      color: var(--cx-text-faint);
-      background: var(--cx-surface-soft);
-      border: 1px solid var(--cx-border);
-      border-radius: 7px;
-      padding: 7px 9px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
     }
     .rep-stats {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 8px;
-    }
-    .rep-stat-box {
       background: var(--cx-surface-soft);
       border: 1px solid var(--cx-border);
-      border-radius: 8px;
-      padding: 7px 9px;
+      border-radius: 7px;
+      padding: 6px 10px;
     }
-    .rep-stat-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-faint); font-weight: 600; }
-    .rep-stat-v { font-size: 14px; font-weight: 700; color: var(--cx-text-strong); margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .rep-stat-box {
+      min-width: 0;
+    }
+    .rep-stat-box + .rep-stat-box {
+      border-left: 1px solid var(--cx-border);
+      padding-left: 10px;
+    }
+    .rep-stat-k { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cx-text-faint); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rep-stat-v { font-size: 13px; font-weight: 700; color: var(--cx-text-strong); margin-top: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .rep-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding-top: 8px;
+      gap: 6px;
+      padding-top: 6px;
       border-top: 1px solid var(--cx-border);
     }
     .hmr-edit-btn {
@@ -5797,46 +5802,42 @@
         <!-- ==================== PAGE 5: REPORTS & DATA EXPORTS ==================== -->
         <section class="view-section" id="view-reports">
           <div class="rep-hero">
-            <div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <h2 style="font-size:16px;font-weight:700;color:var(--cx-text-strong);margin:0">Operational Fuel &amp; HMR Reports</h2>
-                <span class="badge badge-indigo mono" id="rep-window-badge">—</span>
-                <span class="badge badge-neutral mono" id="rep-rate-badge">—</span>
-              </div>
-              <div style="font-size:12px;color:var(--cx-text-muted);margin-top:4px" id="rep-hero-sub">
-                Select any date range, site, or diesel price benchmark above — all reports below stay live-synced and ready for Excel (.xlsx) or CSV export.
-              </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <h2 style="font-size:15px;font-weight:700;color:var(--cx-text-strong);margin:0">Reports</h2>
+              <span class="badge badge-indigo mono" id="rep-window-badge">—</span>
+              <span class="badge badge-neutral mono" id="rep-rate-badge">—</span>
+              <span style="font-size:11.5px;color:var(--cx-text-muted)" id="rep-hero-sub"></span>
             </div>
-            <button type="button" class="btn btn-primary" onclick="downloadCortexReport('all', 'xlsx')"
+            <button type="button" class="btn btn-primary" style="height:31px;font-size:12px" onclick="downloadCortexReport('all', 'xlsx')"
               title="Download a single formatted 3-sheet Excel workbook containing Consumption, Refuel, and Machine HMR">
-              <i data-lucide="file-spreadsheet" style="width:14px;height:14px"></i>
-              <span>Download Complete Excel Pack (All 3 Sheets)</span>
+              <i data-lucide="file-spreadsheet" style="width:13px;height:13px"></i>
+              <span>Download All 3 Sheets (.XLSX)</span>
             </button>
           </div>
 
-          <!-- 3 Detailed Report Cards with Description, Live Metrics & Export Buttons -->
+          <!-- 3 Compact Report Cards with Live Metrics & Instant Export -->
           <div class="rep-grid" id="rep-cards-grid"></div>
 
           <!-- Interactive On-Screen Report Preview Table -->
-          <div class="cx-card" style="padding:16px 20px">
-            <div class="card-header" style="margin-bottom:12px">
+          <div class="cx-card" style="padding:12px 16px">
+            <div class="card-header" style="margin-bottom:10px">
               <div>
                 <div class="card-title" id="rep-prev-title">Live Report Preview</div>
-                <div class="card-sub" id="rep-prev-sub">Inspect the exact rows that will be exported for the selected window</div>
+                <div class="card-sub" id="rep-prev-sub">Click any report card or tab to inspect rows before exporting</div>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <div class="seg-control" id="rep-prev-tabs">
-                  <button class="seg-btn active" onclick="switchReportPreviewTab('refuel', this)">Refuel Report</button>
-                  <button class="seg-btn" onclick="switchReportPreviewTab('consumption', this)">Consumption Report</button>
-                  <button class="seg-btn" onclick="switchReportPreviewTab('hmr', this)">Machine HMR Data</button>
+                  <button class="seg-btn active" data-rep-tab="refuel" onclick="switchReportPreviewTab('refuel', this)">Refuel</button>
+                  <button class="seg-btn" data-rep-tab="consumption" onclick="switchReportPreviewTab('consumption', this)">Consumption</button>
+                  <button class="seg-btn" data-rep-tab="hmr" onclick="switchReportPreviewTab('hmr', this)">Machine HMR</button>
                 </div>
-                <button type="button" class="btn btn-secondary" style="height:30px;padding:0 10px;font-size:11.5px"
+                <button type="button" class="btn btn-secondary" style="height:29px;padding:0 10px;font-size:11.5px"
                   onclick="downloadCortexReport(activeReportPreviewTab, 'xlsx')">
-                  <i data-lucide="download" style="width:13px;height:13px"></i> Export Shown (.XLSX)
+                  <i data-lucide="download" style="width:13px;height:13px"></i> Export (.XLSX)
                 </button>
               </div>
             </div>
-            <div class="table-wrap" style="max-height:420px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:9px">
+            <div class="table-wrap" style="max-height:460px;overflow-y:auto;border:1px solid var(--cx-border);border-radius:8px">
               <table class="cx-table compact">
                 <thead id="rep-prev-thead"></thead>
                 <tbody id="rep-prev-tbody"></tbody>
@@ -6287,10 +6288,18 @@
 
     function switchReportPreviewTab(tab, btn) {
       activeReportPreviewTab = tab;
-      if (btn) {
+      const tabWrap = document.getElementById("rep-prev-tabs");
+      if (tabWrap) {
+        tabWrap.querySelectorAll(".seg-btn").forEach(b => {
+          b.classList.toggle("active", b.getAttribute("data-rep-tab") === tab);
+        });
+      } else if (btn) {
         btn.parentElement.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
       }
+      document.querySelectorAll("#rep-cards-grid .rep-card").forEach(c => {
+        c.classList.toggle("active", c.getAttribute("data-rep-card") === tab);
+      });
       renderReportPreviewTable();
     }
 
@@ -6305,7 +6314,7 @@
       const rb = document.getElementById("rep-rate-badge");
       if (rb) rb.textContent = `₹${dieselRate.toFixed(2)}/L · ${rateLbl}`;
       const sub = document.getElementById("rep-hero-sub");
-      if (sub) sub.textContent = `Scoped to ${list.length} equipment unit${list.length === 1 ? "" : "s"} (${document.getElementById("filter-site")?.value === "ALL" ? "All Sites" : document.getElementById("filter-site")?.value}) · Change date range or city diesel benchmark above to refresh all numbers before exporting.`;
+      if (sub) sub.textContent = `${list.length} unit${list.length === 1 ? "" : "s"} · ${document.getElementById("filter-site")?.value === "ALL" ? "All Sites" : document.getElementById("filter-site")?.value}`;
 
       const allowedKeys = new Set(list.map(a => a.name.trim().toUpperCase()));
       const fills = (RAW.refuelLog || []).filter(f => allowedKeys.has((f.vehicle || "").trim().toUpperCase()));
@@ -6330,102 +6339,83 @@
       const grid = document.getElementById("rep-cards-grid");
       if (grid) {
         grid.innerHTML = `
-          <div class="rep-card">
-            <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="rep-card ${activeReportPreviewTab === 'refuel' ? 'active' : ''}" data-rep-card="refuel" onclick="switchReportPreviewTab('refuel')"
+            title="Columns: Date, Shift, Start/End Time, Duration, Equipment, Site, Class, Fuel Added (L), Rate, Est. Cost, Tank After, Location, Sensor Cap Note">
+            <div style="display:flex;flex-direction:column;gap:7px">
               <div class="rep-card-head">
-                <div style="display:flex;align-items:center;gap:10px">
-                  <div class="rep-ico" style="background:rgba(16,185,129,0.12);color:var(--cx-green)"><i data-lucide="fuel" style="width:17px;height:17px"></i></div>
-                  <div>
-                    <div style="font-size:14px;font-weight:700;color:var(--cx-text-strong)">Diesel Refuel Report</div>
-                    <div style="font-size:11px;color:var(--cx-text-faint)">Shift-wise dispense &amp; bowser reconciliation</div>
-                  </div>
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <div class="rep-ico" style="background:rgba(16,185,129,0.12);color:var(--cx-green)"><i data-lucide="fuel" style="width:15px;height:15px"></i></div>
+                  <div style="font-size:13.5px;font-weight:700;color:var(--cx-text-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Diesel Refuel Report</div>
                 </div>
-                <span class="badge badge-positive mono">${fills.length} fills</span>
+                <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+                  ${clippedCnt > 0 ? `<span class="badge badge-warning mono" title="${clippedCnt} fill(s) reached calibrated probe max cap">${clippedCnt} cap</span>` : ""}
+                  <span class="badge badge-positive mono">${fills.length} fills</span>
+                </div>
               </div>
-              <div class="rep-desc">
-                Complete chronological log of every diesel refill detected across Shifts S1, S2 &amp; S3 — including exact start/end timestamps, fill duration, volume added, ₹ spend at active city rate, location, and automatic <strong>Sensor Max Cap (N=4095)</strong> notes whenever a brim fill exceeds probe ceiling.
-              </div>
-              <div class="rep-cols-tag">
-                <strong>Includes:</strong> Date · Shift · Start/End Time · Duration · Equipment · Site · Fuel Added (L) · Rate (₹/L) · Est. Cost (₹) · Tank After · Location · Sensor Cap Note
-              </div>
+              <div class="rep-desc">Shift-wise diesel dispense log with timestamps, volume added, ₹ cost, location &amp; sensor max-cap notes.</div>
               <div class="rep-stats">
-                <div class="rep-stat-box"><div class="rep-stat-k">Total Refueled</div><div class="rep-stat-v mono" style="color:var(--cx-green)">+${Math.round(refL).toLocaleString()} L</div></div>
+                <div class="rep-stat-box"><div class="rep-stat-k">Refueled</div><div class="rep-stat-v mono" style="color:var(--cx-green)">+${Math.round(refL).toLocaleString()} L</div></div>
                 <div class="rep-stat-box"><div class="rep-stat-k">Est. Spend (${rateLbl})</div><div class="rep-stat-v mono">${fmtINR(refL)}</div></div>
               </div>
-              ${clippedCnt > 0 ? `<div style="font-size:11px;color:var(--cx-orange)">Includes ${clippedCnt} brim-fill note${clippedCnt === 1 ? "" : "s"} where tank reached calibrated max cap.</div>` : ""}
             </div>
-            <div class="rep-actions">
-              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;height:32px;font-size:12px" onclick="downloadCortexReport('refuel', 'xlsx')">
+            <div class="rep-actions" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;height:28px;font-size:11.5px" onclick="downloadCortexReport('refuel', 'xlsx')">
                 <i data-lucide="file-spreadsheet" style="width:13px;height:13px"></i> Excel (.XLSX)
               </button>
-              <button type="button" class="btn btn-secondary" style="height:32px;padding:0 12px;font-size:12px" onclick="downloadCortexReport('refuel', 'csv')">
-                <i data-lucide="download" style="width:13px;height:13px"></i> CSV
+              <button type="button" class="btn btn-secondary" style="height:28px;padding:0 10px;font-size:11.5px" onclick="downloadCortexReport('refuel', 'csv')">
+                <i data-lucide="download" style="width:12px;height:12px"></i> CSV
               </button>
             </div>
           </div>
 
-          <div class="rep-card">
-            <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="rep-card ${activeReportPreviewTab === 'consumption' ? 'active' : ''}" data-rep-card="consumption" onclick="switchReportPreviewTab('consumption')"
+            title="Columns: Equipment, Site, Class, SMR Open, Refueled, Drained, Consumed, CMR Close, Est. Cost, CO2, Live-Fuel HMR, Ignition ON, Burn Rate, Daily Breakdown">
+            <div style="display:flex;flex-direction:column;gap:7px">
               <div class="rep-card-head">
-                <div style="display:flex;align-items:center;gap:10px">
-                  <div class="rep-ico" style="background:rgba(79,127,240,0.12);color:var(--cx-blue)"><i data-lucide="flame" style="width:17px;height:17px"></i></div>
-                  <div>
-                    <div style="font-size:14px;font-weight:700;color:var(--cx-text-strong)">Fuel Consumption Report</div>
-                    <div style="font-size:11px;color:var(--cx-text-faint)">Fleet summary + daily equipment ledger</div>
-                  </div>
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <div class="rep-ico" style="background:rgba(79,127,240,0.12);color:var(--cx-blue)"><i data-lucide="flame" style="width:15px;height:15px"></i></div>
+                  <div style="font-size:13.5px;font-weight:700;color:var(--cx-text-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Fuel Consumption Report</div>
                 </div>
-                <span class="badge badge-indigo mono">${list.length} units · ${dailyRowCnt}d rows</span>
+                <span class="badge badge-indigo mono" style="flex-shrink:0">${list.length} units · ${dailyRowCnt}d</span>
               </div>
-              <div class="rep-desc">
-                Executive fleet summary paired with a day-by-day equipment fuel ledger — reconciling Opening Tank (SMR), Refueled, Drained, Consumed, Closing Tank (CMR), ₹ cost, CO₂ emissions, Live-Fuel HMR, and sensor health for management review and audit sign-off.
-              </div>
-              <div class="rep-cols-tag">
-                <strong>Includes:</strong> Equipment · Site · Class · SMR Open · Refueled · Drained · Consumed · CMR Close · Est. Cost (₹) · CO₂ (kg) · Live-Fuel HMR · Ignition ON · Burn Rate · Daily Breakdown
-              </div>
+              <div class="rep-desc">Fleet summary + daily ledger reconciling SMR Open, Refueled, Drained, Consumed, CMR Close, ₹ cost &amp; CO₂.</div>
               <div class="rep-stats">
-                <div class="rep-stat-box"><div class="rep-stat-k">Total Consumed</div><div class="rep-stat-v mono">${Math.round(totalCons).toLocaleString()} L</div></div>
-                <div class="rep-stat-box"><div class="rep-stat-k">Est. Spend / Drains</div><div class="rep-stat-v mono">${fmtINR(totalCons)}${totalDrn > 0 ? ` · -${totalDrn.toFixed(1)}L` : ""}</div></div>
+                <div class="rep-stat-box"><div class="rep-stat-k">Consumed</div><div class="rep-stat-v mono">${Math.round(totalCons).toLocaleString()} L</div></div>
+                <div class="rep-stat-box"><div class="rep-stat-k">Est. Spend${totalDrn > 0 ? " / Drains" : ""}</div><div class="rep-stat-v mono">${fmtINR(totalCons)}${totalDrn > 0 ? ` · -${totalDrn.toFixed(0)}L` : ""}</div></div>
               </div>
             </div>
-            <div class="rep-actions">
-              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;height:32px;font-size:12px" onclick="downloadCortexReport('consumption', 'xlsx')">
+            <div class="rep-actions" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;height:28px;font-size:11.5px" onclick="downloadCortexReport('consumption', 'xlsx')">
                 <i data-lucide="file-spreadsheet" style="width:13px;height:13px"></i> Excel (.XLSX)
               </button>
-              <button type="button" class="btn btn-secondary" style="height:32px;padding:0 12px;font-size:12px" onclick="downloadCortexReport('consumption', 'csv')">
-                <i data-lucide="download" style="width:13px;height:13px"></i> CSV
+              <button type="button" class="btn btn-secondary" style="height:28px;padding:0 10px;font-size:11.5px" onclick="downloadCortexReport('consumption', 'csv')">
+                <i data-lucide="download" style="width:12px;height:12px"></i> CSV
               </button>
             </div>
           </div>
 
-          <div class="rep-card">
-            <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="rep-card ${activeReportPreviewTab === 'hmr' ? 'active' : ''}" data-rep-card="hmr" onclick="switchReportPreviewTab('hmr')"
+            title="Columns: Equipment, Site, Class, Base HMR & Date, Opening HMR, Live-Fuel Run (hrs), Closing HMR, Ignition ON, Variance, Alignment, Burn Rate, Daily HMR">
+            <div style="display:flex;flex-direction:column;gap:7px">
               <div class="rep-card-head">
-                <div style="display:flex;align-items:center;gap:10px">
-                  <div class="rep-ico" style="background:rgba(91,92,246,0.12);color:var(--cx-primary)"><i data-lucide="gauge" style="width:17px;height:17px"></i></div>
-                  <div>
-                    <div style="font-size:14px;font-weight:700;color:var(--cx-text-strong)">Machine HMR Report (Live Fuel)</div>
-                    <div style="font-size:11px;color:var(--cx-text-faint)">True working hours derived from fuel burn</div>
-                  </div>
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <div class="rep-ico" style="background:rgba(91,92,246,0.12);color:var(--cx-primary)"><i data-lucide="gauge" style="width:15px;height:15px"></i></div>
+                  <div style="font-size:13.5px;font-weight:700;color:var(--cx-text-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Machine HMR (Live Fuel)</div>
                 </div>
-                <span class="badge badge-teal mono">${baseSetCnt}/${list.length} Base Set</span>
+                <span class="badge badge-teal mono" style="flex-shrink:0">${baseSetCnt}/${list.length} Base</span>
               </div>
-              <div class="rep-desc">
-                Accurate Hour Meter Reading (HMR) per vehicle derived directly from live 5-minute fuel burn intervals (eliminating parked ignition over-counting) — with physical Base HMR, Opening → Closing HMR roll-forward, Ignition ON comparison, variance flags, and true working L/hr burn rate.
-              </div>
-              <div class="rep-cols-tag">
-                <strong>Includes:</strong> Equipment · Site · Class · Base HMR &amp; Date · Opening HMR · Live-Fuel Run (hrs) · Closing HMR · Ignition ON (hrs) · Variance · Alignment Status · True Burn Rate (L/hr) · Daily HMR
-              </div>
+              <div class="rep-desc">True working HMR from live fuel burn with Base → Closing roll-forward, Ignition variance &amp; L/hr burn rate.</div>
               <div class="rep-stats">
-                <div class="rep-stat-box"><div class="rep-stat-k">Live-Fuel Run (${rangeTag})</div><div class="rep-stat-v mono" style="color:var(--cx-primary)">${totalFuelHmr.toFixed(1)} hrs</div></div>
-                <div class="rep-stat-box"><div class="rep-stat-k">Raw Ignition ON</div><div class="rep-stat-v mono" style="color:${overCnt > 0 ? 'var(--cx-orange)' : 'var(--cx-text-strong)'}">${totalIgnH.toFixed(1)} hrs</div></div>
+                <div class="rep-stat-box"><div class="rep-stat-k">Live-Fuel (${rangeTag})</div><div class="rep-stat-v mono" style="color:var(--cx-primary)">${totalFuelHmr.toFixed(1)} hrs</div></div>
+                <div class="rep-stat-box"><div class="rep-stat-k">Ignition ON</div><div class="rep-stat-v mono" style="color:${overCnt > 0 ? 'var(--cx-orange)' : 'var(--cx-text-strong)'}">${totalIgnH.toFixed(1)} hrs</div></div>
               </div>
             </div>
-            <div class="rep-actions">
-              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;height:32px;font-size:12px" onclick="downloadCortexReport('hmr', 'xlsx')">
+            <div class="rep-actions" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;height:28px;font-size:11.5px" onclick="downloadCortexReport('hmr', 'xlsx')">
                 <i data-lucide="file-spreadsheet" style="width:13px;height:13px"></i> Excel (.XLSX)
               </button>
-              <button type="button" class="btn btn-secondary" style="height:32px;padding:0 12px;font-size:12px" onclick="downloadCortexReport('hmr', 'csv')">
-                <i data-lucide="download" style="width:13px;height:13px"></i> CSV
+              <button type="button" class="btn btn-secondary" style="height:28px;padding:0 10px;font-size:11.5px" onclick="downloadCortexReport('hmr', 'csv')">
+                <i data-lucide="download" style="width:12px;height:12px"></i> CSV
               </button>
             </div>
           </div>
