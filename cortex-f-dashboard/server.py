@@ -22,12 +22,22 @@ from fastapi.responses import FileResponse, Response
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DASH_DIR = Path(__file__).resolve().parent
+GUARD_PKG_DIR = ROOT_DIR / "fuel_drain_guard"
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 if str(DASH_DIR) not in sys.path:
     sys.path.insert(0, str(DASH_DIR))
+if GUARD_PKG_DIR.exists() and str(GUARD_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(GUARD_PKG_DIR))
 
 from app.cognecto_client import CognectoClient, decode_jwt_payload  # noqa: E402
+from fuel_drain_guard import (  # noqa: E402
+    AlertState as DrainGuardState,
+    DrainGuardEngine,
+    from_cognecto_event,
+    from_omnicomm_chart_and_gps,
+    parse_timestamp as dg_parse_ts,
+)
 from core.auth import AuthContext, init_auth_runtime, require_auth  # noqa: E402
 from core.cache import BoundedTTLCache  # noqa: E402
 from core.class_profiles import (  # noqa: E402
@@ -400,6 +410,264 @@ async def _supplement_and_persist_live_drains(
     return {}
 
 
+_DRAIN_GUARD_ENGINES: dict[str, DrainGuardEngine] = {}
+
+
+def _get_drain_guard_engine(scope: str) -> DrainGuardEngine:
+    eng = _DRAIN_GUARD_ENGINES.get(scope)
+    if eng is None:
+        eng = DrainGuardEngine(checkpoints_min=(15, 30, 45, 90), promote_held_at_min=30)
+        _DRAIN_GUARD_ENGINES[scope] = eng
+    return eng
+
+
+def _norm_wall_ts(ts_raw: str) -> str:
+    """Normalize ISO '2026-12-31T05:43:28Z' or space-delimited timestamps to 'YYYY-MM-DD HH:MM:SS'."""
+    s = (ts_raw or "").strip().replace("T", " ")
+    if s.endswith("Z"):
+        s = s[:-1]
+    if "+" in s[10:]:
+        s = s[: s.find("+", 10)]
+    return s[:19]
+
+
+async def _apply_drain_guard_to_events(
+    *,
+    scope: str,
+    authorization: str | None,
+    fuel_events: list[dict],
+    asset_meta_by_name: dict[str, dict],
+    live_cd: dict | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """
+    Run the standalone `fuel-drain-guard` (Layers 1 + 2 + 3 + 4A + 4B) across EVERY drain alert
+    (upstream Cognecto Beta + live chart drains), nullifying:
+      - Impossible durations (<45s) or hydraulic rates (>2,500 L/hr) in-route at T+0
+      - Active GPS displacement (>30m excavator / >45m tipper) & quarry ramp Δalt >= 5m
+      - Bounce-back recoveries (>=60% within T+15m, T+30m, T+45m, T+90m, or EOD)
+      - Engine-ON drops below this machine's self-calibrated 14-day p95 slosh floor
+    Returns (filtered_events, suppressed_summaries).
+    """
+    if not fuel_events:
+        return [], []
+
+    eng = _get_drain_guard_engine(scope)
+    now_ist_wall = datetime.now(IST_TZ).replace(tzinfo=timezone.utc)
+
+    # Index available live_cd canData by upper asset name & assetId
+    can_by_key: dict[str, list] = {}
+    if isinstance(live_cd, dict):
+        for k, entry in live_cd.items():
+            if not isinstance(entry, dict):
+                continue
+            can = entry.get("canData") or []
+            if not can:
+                continue
+            k_up = str(k or "").strip().upper()
+            if k_up:
+                can_by_key[k_up] = can
+            nm_up = str(entry.get("assetName") or "").strip().upper()
+            if nm_up:
+                can_by_key[nm_up] = can
+            if entry.get("assetId"):
+                can_by_key[str(entry["assetId"])] = can
+
+    # Identify drain candidates and pre-screen fast Layer-1 duration/hydraulics before fetching GPS
+    drain_items: list[tuple[int, dict, object, int | None, str, str]] = []
+    gps_needed: set[tuple[int, str]] = set()
+    chart_missing_days: dict[int, set[str]] = {}
+
+    for idx, ev in enumerate(fuel_events):
+        if not isinstance(ev, dict):
+            continue
+        if not str(ev.get("event") or "").strip().lower().startswith("drain"):
+            continue
+        veh = str(ev.get("vehicle") or "").strip()
+        vk = veh.upper()
+        st_clean = _norm_wall_ts(str(ev.get("startTime") or ev.get("endTime") or ""))
+        en_clean = _norm_wall_ts(str(ev.get("endTime") or st_clean))
+        if not st_clean:
+            continue
+        am = asset_meta_by_name.get(vk, {})
+        aid_raw = am.get("id") or ev.get("assetId")
+        aid = int(aid_raw) if aid_raw and str(aid_raw).isdigit() else None
+        acls = str(am.get("assetClass") or am.get("assetClassName") or "excavator")
+        cand = from_cognecto_event(
+            {**ev, "startTime": st_clean, "endTime": en_clean},
+            asset_id=str(aid or vk),
+            asset_class=acls,
+            alert_id=f"{scope}:{aid or vk}:{st_clean}:{round(abs(float(ev.get('volume') or 0)), 1)}",
+        )
+        drain_items.append((idx, ev, cand, aid, vk, st_clean[:10]))
+
+        # Only fetch GPS/missing-chart for candidates that aren't already instantly dead on duration/rate
+        dur_s = cand.duration_sec
+        rate = (cand.volume_l / (dur_s / 3600.0)) if dur_s > 0 else 999999.0
+        if aid and dur_s >= eng.gate.physics_cfg.min_duration_sec and rate <= eng.gate.physics_cfg.max_hydraulic_rate_lhr:
+            if len(gps_needed) < 16:
+                gps_needed.add((aid, st_clean[:10]))
+            can_existing = can_by_key.get(vk) or can_by_key.get(str(aid)) or []
+            # Check if existing canData actually covers this alert's date
+            has_day = False
+            if can_existing:
+                day_start_ms = int(datetime.strptime(f"{st_clean[:10]} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+                day_end_ms = day_start_ms + 86400 * 1000
+                for pt in can_existing:
+                    if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                        t_ms = int(pt[0]) if pt[0] > 1e12 else int(pt[0] * 1000)
+                        if day_start_ms <= t_ms <= day_end_ms:
+                            has_day = True
+                            break
+            if not has_day and len(chart_missing_days) < 8:
+                chart_missing_days.setdefault(aid, set()).add(st_clean[:10])
+
+    if not drain_items:
+        return list(fuel_events), []
+
+    # Parallel cached fetches for GPS playback-route (only for surviving candidates) + any missing older chartData
+    pb_by_key: dict[tuple[int, str], list] = {}
+
+    async def _fetch_pb(aid: int, d_str: str) -> tuple[tuple[int, str], list]:
+        ck = f"dg_pb:{scope}:{aid}:{d_str}"
+        async def _go():
+            res = await client.request(
+                "GET",
+                "/map/playback-route",
+                params={"assetId": aid, "playbackDate": d_str},
+                incoming_auth=authorization,
+            )
+            if isinstance(res, list):
+                return res
+            if isinstance(res, dict):
+                return res.get("data") or res.get("route") or res.get("playback") or []
+            return []
+        try:
+            pts, _ = await asyncio.wait_for(_CACHE.coalesce(ck, _go, ttl=600.0), timeout=6.0)
+            return (aid, d_str), (pts if isinstance(pts, list) else [])
+        except Exception:
+            return (aid, d_str), []
+
+    async def _fetch_missing_chart(aid: int, d_min: str, d_max: str) -> tuple[int, list]:
+        ck = f"dg_cd:{scope}:{aid}:{d_min}:{d_max}"
+        q_st = (datetime.strptime(f"{d_min} 00:00:00", "%Y-%m-%d %H:%M:%S") - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+        async def _go():
+            res = await client.request(
+                "POST",
+                "/omnicomm/chartData",
+                json_body={
+                    "parameter": "Fuel Tank (in ltr)",
+                    "status": "Normal",
+                    "startDateTime": q_st,
+                    "endDateTime": f"{d_max} 23:59:59",
+                    "assetIds": [aid],
+                },
+                incoming_auth=authorization,
+            )
+            if isinstance(res, dict):
+                for entry in res.values():
+                    if isinstance(entry, dict) and entry.get("canData"):
+                        return entry["canData"]
+            return []
+        try:
+            can_pts, _ = await asyncio.wait_for(_CACHE.coalesce(ck, _go, ttl=600.0), timeout=6.0)
+            return aid, (can_pts if isinstance(can_pts, list) else [])
+        except Exception:
+            return aid, []
+
+    tasks = [_fetch_pb(aid, ds) for aid, ds in gps_needed]
+    for aid, dset in chart_missing_days.items():
+        tasks.append(_fetch_missing_chart(aid, min(dset), max(dset)))
+
+    missing_can_by_aid: dict[int, list] = {}
+    if tasks:
+        done = await asyncio.gather(*tasks, return_exceptions=True)
+        for item in done:
+            if isinstance(item, Exception) or not isinstance(item, tuple) or len(item) != 2:
+                continue
+            k_res, v_res = item
+            if isinstance(k_res, tuple):
+                pb_by_key[k_res] = v_res
+            elif isinstance(k_res, int) and v_res:
+                missing_can_by_aid[k_res] = list(missing_can_by_aid.get(k_res) or []) + list(v_res)
+
+    # Calibrate Layer 4A per-machine noise floor from available history once per asset in this batch
+    calibrated_assets: set[str] = set()
+    decision_by_idx: dict[int, tuple[bool, dict]] = {}
+    suppressed: list[dict] = []
+
+    for idx, ev, cand, aid, vk, d_str in drain_items:
+        base_can = can_by_key.get(vk) or (can_by_key.get(str(aid)) if aid else None) or []
+        extra_can = missing_can_by_aid.get(aid, []) if aid else []
+        can_raw = list(base_can) + list(extra_can) if extra_can else base_can
+        pb_raw = pb_by_key.get((aid, d_str), []) if aid else []
+        pkts = from_omnicomm_chart_and_gps(can_raw, pb_raw)
+
+        if pkts and cand.asset_id not in calibrated_assets:
+            calibrated_assets.add(cand.asset_id)
+            eng.calibrate_machine(cand.asset_id, cand.asset_class, pkts, now=now_ist_wall)
+
+        # Evaluate up to elapsed wall-clock horizon (T+0 -> T+15/30/45/90m -> EOD)
+        # Use an isolated ephemeral evaluator seeded with the tenant's calibrated profile & hardware
+        eval_eng = DrainGuardEngine(checkpoints_min=(15, 30, 45, 90), promote_held_at_min=30)
+        eval_eng.calibrator._profiles[cand.asset_id] = eng.calibrator.get_profile(cand.asset_id, cand.asset_class)
+        hw = eng.get_hardware(cand.asset_id)
+        if hw is not None:
+            eval_eng.register_hardware(cand.asset_id, hw)
+
+        elapsed_min = max(0.0, (now_ist_wall - cand.end_ts).total_seconds() / 60.0)
+        if not pkts:
+            # No chartData available (e.g. unit test mock or historical archive): run Layer-1 instant physics only
+            tracked = eval_eng.on_alert_popped(cand, [], now=cand.end_ts)
+            keep = not tracked.is_nullified
+        elif elapsed_min >= 90.0:
+            eod_ts = min(now_ist_wall, datetime.strptime(f"{d_str} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc))
+            tracked = eval_eng.evaluate_full_lifecycle(cand, pkts, eod_ts=eod_ts)
+            keep = tracked.is_active_for_customer
+        else:
+            # Recent live alert (<90m old): run T+0 + any elapsed 15/30/45m checkpoints up to now
+            t0_pts = [p for p in pkts if p.ts <= cand.end_ts + timedelta(minutes=2)]
+            tracked = eval_eng.on_alert_popped(cand, t0_pts, now=cand.end_ts)
+            for m in (15, 30, 45):
+                if tracked.is_nullified or elapsed_min < m:
+                    break
+                ckpt_ts = cand.end_ts + timedelta(minutes=m)
+                tracked = eval_eng.recheck_alert(cand.alert_id, [p for p in pkts if p.ts <= ckpt_ts], now=ckpt_ts)
+            keep = tracked.is_active_for_customer
+
+        if keep:
+            ev_enriched = {
+                **ev,
+                "startTime": _norm_wall_ts(str(ev.get("startTime") or ev.get("endTime") or "")),
+                "endTime": _norm_wall_ts(str(ev.get("endTime") or ev.get("startTime") or "")),
+                "guardState": tracked.state.value,
+                "guardScore": tracked.confidence_score,
+                "guardExplanation": tracked.latest_explanation,
+            }
+            decision_by_idx[idx] = (True, ev_enriched)
+        else:
+            decision_by_idx[idx] = (False, ev)
+            suppressed.append({
+                "assetId": aid,
+                "vehicle": cand.asset_name,
+                "startTime": _norm_wall_ts(str(ev.get("startTime") or "")),
+                "volumeL": round(cand.volume_l, 1),
+                "state": tracked.state.value,
+                "reasons": [r.value for r in tracked.reasons],
+                "explanation": tracked.latest_explanation,
+            })
+
+    filtered_events: list[dict] = []
+    for idx, ev in enumerate(fuel_events):
+        if idx in decision_by_idx:
+            keep, ev_out = decision_by_idx[idx]
+            if keep:
+                filtered_events.append(ev_out)
+        else:
+            filtered_events.append(ev)
+
+    return filtered_events, suppressed
+
+
 @app.get("/api/cortex/wcl-fuel")
 async def get_wcl_fuel(
     startDate: date = Query(..., description="YYYY-MM-DD"),
@@ -535,6 +803,7 @@ async def get_wcl_fuel(
             nm = (a.get("name") or "").strip()
             s = sum_by_name.get(nm, {})
             entry_m = {
+                "id": a.get("id"),
                 "name": nm,
                 "assetClass": (a.get("assetClassName") or "Other").strip(),
                 "capacity": a.get("assetCapacity") or 0,
@@ -559,6 +828,15 @@ async def get_wcl_fuel(
             start_s=start_s,
             end_s=end_s,
             fleet_class_stats=fleet_class_stats,
+        )
+
+        # Unified 4-Layer Drain Guardrail (Layers 1 + 2 + 3 + 4A + 4B) — nullifies false tilt/slosh/rebound alerts
+        fuel_events, guard_suppressed = await _apply_drain_guard_to_events(
+            scope=scope,
+            authorization=authorization,
+            fuel_events=fuel_events,
+            asset_meta_by_name=pre_assets_meta,
+            live_cd=live_cd,
         )
 
         # Derive live per-asset packet health (packet count, active days, span, ignition flips/day, last seen)
@@ -1006,6 +1284,10 @@ async def get_wcl_fuel(
             ],
             "mileageScatter": mileage_rows,
             "fuelEvents": fuel_events,
+            "drainGuard": {
+                "suppressedCount": len(guard_suppressed),
+                "suppressed": guard_suppressed[:30],
+            },
             "consumptionReport": consumption_report,
             "chartSeries": {},
             "warnings": warnings,
@@ -1811,6 +2093,13 @@ async def get_tv_monitor(
                 except Exception:
                     pass
                 fuel_events = list(fuel_events) + live_tv_drains
+            fuel_events, _ = await _apply_drain_guard_to_events(
+                scope=scope,
+                authorization=authorization,
+                fuel_events=fuel_events,
+                asset_meta_by_name=asset_meta,
+                live_cd=chart_map,
+            )
 
         # Determine latest telemetry timestamp (IST wall-clock) & active operational day
         all_ts_ms = []
@@ -4036,7 +4325,7 @@ async def get_drain_list(
         # Supplement with persisted + live raw LLS drain detection (up to 14d for small fleets, 3d + DB persistence for large fleets)
         asset_by_key = {(a.get("name") or "").strip().upper(): a for a in asset_list if a.get("name")}
         aids_scan = [a["id"] for a in asset_list if a.get("id")]
-        await _supplement_and_persist_live_drains(
+        live_cd_dl = await _supplement_and_persist_live_drains(
             scope=scope,
             authorization=authorization,
             asset_ids=aids_scan,
@@ -4046,6 +4335,15 @@ async def get_drain_list(
             end_s=end_s,
         )
 
+        # Unified 4-Layer Drain Guardrail (Layers 1 + 2 + 3 + 4A + 4B) — nullifies false quarry-tilt & rebound alerts
+        ev_list, guard_suppressed = await _apply_drain_guard_to_events(
+            scope=scope,
+            authorization=authorization,
+            fuel_events=ev_list,
+            asset_meta_by_name=asset_by_key,
+            live_cd=live_cd_dl,
+        )
+
         raw_drains = []
         counts_by_veh: dict[str, int] = {}
         for ev in ev_list:
@@ -4053,8 +4351,8 @@ async def get_drain_list(
                 continue
             if not str(ev.get("event") or "").strip().lower().startswith("drain"):
                 continue
-            st_s = (ev.get("startTime") or ev.get("endTime") or "").strip()
-            en_s = (ev.get("endTime") or st_s).strip()
+            st_s = _norm_wall_ts(str(ev.get("startTime") or ev.get("endTime") or ""))
+            en_s = _norm_wall_ts(str(ev.get("endTime") or st_s))
             if not st_s or not (start_s <= st_s[:10] <= end_s):
                 continue
             vol = round(abs(float(ev.get("volume") or 0.0)), 1)
@@ -4063,10 +4361,10 @@ async def get_drain_list(
             veh = (ev.get("vehicle") or "").strip()
             vk = veh.upper()
             counts_by_veh[vk] = counts_by_veh.get(vk, 0) + 1
-            raw_drains.append((veh, vk, st_s, en_s, vol, (ev.get("address") or "").strip()))
+            raw_drains.append((veh, vk, st_s, en_s, vol, (ev.get("address") or "").strip(), ev))
 
         incidents = []
-        for veh, vk, st_s, en_s, vol, addr in raw_drains:
+        for veh, vk, st_s, en_s, vol, addr, ev_meta in raw_drains:
             am = asset_by_key.get(vk, {})
             aid = am.get("id")
             cm = CUTOFF_MAP.get(vk, {}) if auth.is_wcl else {}
@@ -4074,7 +4372,7 @@ async def get_drain_list(
             try:
                 dt0 = datetime.strptime(st_s[:19], "%Y-%m-%d %H:%M:%S")
                 dt1 = datetime.strptime(en_s[:19], "%Y-%m-%d %H:%M:%S")
-                dur_s = max(30.0, (dt1 - dt0).total_seconds())
+                dur_s = max(1.0, (dt1 - dt0).total_seconds())
             except Exception:
                 pass
             sid, s_lbl = shift_from_clock(st_s)
@@ -4099,12 +4397,16 @@ async def get_drain_list(
                 "drainRateLhr": round(vol / (dur_s / 3600.0), 1),
                 "address": addr,
                 "repeatCount": counts_by_veh.get(vk, 1),
+                "guardState": ev_meta.get("guardState") or "CONFIRMED_FINAL",
+                "guardScore": ev_meta.get("guardScore"),
+                "guardExplanation": ev_meta.get("guardExplanation") or "",
             })
 
         incidents.sort(key=lambda x: x["startTime"], reverse=True)
         return {
             "dateRange": {"start": start_s, "end": end_s},
             "incidents": incidents,
+            "guardSuppressed": guard_suppressed,
         }
 
     try:
@@ -4119,6 +4421,7 @@ async def get_drain_list(
                 "caseReview": rev,
             })
         repeat_assets = len({x["vehicle"].upper() for x in enriched if x["repeatCount"] >= 2})
+        guard_sup = base.get("guardSuppressed") or []
         return {
             "dateRange": base["dateRange"],
             "summary": {
@@ -4128,8 +4431,10 @@ async def get_drain_list(
                 "nightShiftCount": sum(1 for x in enriched if x["shift"] == "S3"),
                 "unreviewedCount": sum(1 for x in enriched if x["caseStatus"] == "PENDING"),
                 "confirmedTheftCount": sum(1 for x in enriched if x["caseStatus"] == "CONFIRMED_THEFT"),
+                "guardSuppressedCount": len(guard_sup),
             },
             "incidents": enriched,
+            "guardSuppressed": guard_sup[:30],
             "fromCache": from_cache,
         }
     except HTTPException:
@@ -4610,6 +4915,14 @@ async def save_drain_case_review(body: DrainCaseReviewRequest, auth: AuthContext
     if body.status == "FALSE_ALARM_SLOSH":
         try:
             IAM_DB.delete_live_drains_matching(auth.tenant, body.assetName.strip(), body.startTime.strip()[:16])
+        except Exception:
+            pass
+    if body.status in ("CONFIRMED_THEFT", "FALSE_ALARM_SLOSH"):
+        try:
+            _get_drain_guard_engine(auth.tenant).record_feedback(
+                str(body.assetId or body.assetName.strip()),
+                confirmed_theft=(body.status == "CONFIRMED_THEFT"),
+            )
         except Exception:
             pass
     return {"review": saved}

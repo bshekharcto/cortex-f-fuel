@@ -138,6 +138,7 @@ async function loadDrainIncidentQueue(forceRefresh = false, targetIncident = nul
     DF_STATE.incidents = data.incidents || [];
     DF_STATE.summary = data.summary || {};
     DF_STATE.dateRange = data.dateRange || { start, end };
+    DF_STATE.guardSuppressed = data.guardSuppressed || [];
 
     // Update sidebar badge
     const navBadge = document.getElementById("nav-drains-badge");
@@ -185,6 +186,11 @@ function renderDrainQueueKpis() {
   const el = document.getElementById("df-queue-kpis");
   if (!el) return;
   const sm = DF_STATE.summary || {};
+  const supCnt = Number(sm.guardSuppressedCount || 0);
+  const supTip = (DF_STATE.guardSuppressed || [])
+    .slice(0, 8)
+    .map((s) => `${s.vehicle} (${s.startTime.slice(5, 16)}, -${s.volumeL}L): ${(s.reasons || []).join(", ")}`)
+    .join("&#10;");
   el.innerHTML = `
     <div class="df-mini-kpi">
       <div class="v">${sm.totalDrains || 0}</div>
@@ -202,6 +208,14 @@ function renderDrainQueueKpis() {
       <div class="v">${sm.unreviewedCount || 0}</div>
       <div class="l">Pending</div>
     </div>
+    ${
+      supCnt > 0
+        ? `<div style="grid-column:1 / -1;font-size:11px;color:var(--cx-text-muted);background:var(--cx-surface-soft);border:1px solid var(--cx-border);border-radius:7px;padding:5px 9px;display:flex;justify-content:space-between;align-items:center" title="${supTip}">
+             <span>Drain Guard active · <strong>${supCnt}</strong> false tilt/rebound alert${supCnt === 1 ? "" : "s"} auto-nullified</span>
+             <span class="mono" style="font-size:10px;color:var(--cx-green)">L1–L4</span>
+           </div>`
+        : ""
+    }
   `;
 }
 

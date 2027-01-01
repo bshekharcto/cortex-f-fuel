@@ -6,6 +6,9 @@
 # Python bytecode & virtualenvs
 __pycache__/
 *.py[cod]
+*.egg-info/
+fuel_drain_guard/build/
+fuel_drain_guard/dist/
 .venv/
 venv/
 .pytest_cache/

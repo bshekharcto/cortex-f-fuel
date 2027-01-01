@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fuel-drain-guard"
+version = "1.0.0"
+description = "4-Layer Physics-First, Self-Calibrating & Multi-Checkpoint Fuel Drain Alert Interceptor (Layers 1 + 2 + 3 + 4A + 4B)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+fuel-drain-guard = "fuel_drain_guard.cli:main"
+fuel-drain-guard-server = "fuel_drain_guard.http_service:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fuel_drain_guard*"]

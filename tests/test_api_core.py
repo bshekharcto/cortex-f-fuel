@@ -959,3 +959,109 @@ def test_hmr_baselines_diesel_rate_and_export_reports_csv_xlsx(tmp_path, monkeyp
     assert rj["city"] == "chhatarpur"
     assert rj["label"] == "Chhatarpur (MP)"
     assert 70.0 <= float(rj["rateInr"]) <= 140.0
+
+
+def test_cortex_f_drain_guard_integration_nullifies_false_and_keeps_real_drain(monkeypatch):
+    """Verify Cortex-F `_apply_drain_guard_to_events` integrates fuel-drain-guard L1-L4 end-to-end:
+    - 7s impossible duration spike -> nullified in-route (IMPOSSIBLE_DURATION)
+    - 60s quarry bounce-back that recovers >100% within 45m -> nullified (BOUNCE_BACK_RECOVERY)
+    - 3-min stationary real theft with <5% rebound through EOD -> kept (CONFIRMED_FINAL)
+    - Refueling event -> passes through untouched
+    """
+    from datetime import datetime, timedelta, timezone
+    from app.main import _MOD as cortex_server
+
+    async def _fake_req(method, path, **kwargs):
+        return []
+
+    monkeypatch.setattr(cortex_server.client, "request", _fake_req)
+
+    # Synthetic historical day (2026-12-27) so elapsed_min >= 90 -> full lifecycle through EOD
+    base_dt = datetime(2026, 12, 27, 0, 0, 0, tzinfo=timezone.utc)
+    def _ms(h, m, s=0):
+        return int((base_dt + timedelta(hours=h, minutes=m, seconds=s)).timestamp() * 1000)
+
+    # Asset 70531 canData:
+    #   05:40-05:45 steady 480 L (7s spike event at 05:43:28-05:43:35 -> L1 kills before recovery check)
+    #   06:00-06:04 steady 478 L -> 06:04:00-06:05:00 drops to 461.9 L -> by 06:35 bounces back to 480 L (L3 kills)
+    #   11:40-11:44 steady 490 L -> 11:44:00-11:47:00 drops to 469.6 L (-20.4 L) -> stays ~469 L through 18:00 (real!)
+    can_pts = [
+        [_ms(5, 30), 480.0], [_ms(5, 42), 480.0], [_ms(5, 43, 35), 459.2], [_ms(5, 50), 480.0],
+        [_ms(5, 58), 478.0], [_ms(6, 0), 478.0], [_ms(6, 3), 478.0],
+        [_ms(6, 4), 478.0], [_ms(6, 5), 461.9], [_ms(6, 10), 463.0],
+        [_ms(6, 20), 471.0], [_ms(6, 35), 480.0], [_ms(7, 0), 479.5],
+        [_ms(11, 35), 490.0], [_ms(11, 40), 490.0], [_ms(11, 43), 490.0],
+        [_ms(11, 44), 490.0], [_ms(11, 45), 481.0], [_ms(11, 46), 474.0], [_ms(11, 47), 469.6],
+        [_ms(12, 2), 469.5], [_ms(12, 17), 469.4], [_ms(12, 32), 469.2],
+        [_ms(13, 17), 469.0], [_ms(16, 0), 468.5], [_ms(22, 0), 468.2],
+    ]
+    live_cd = {
+        "HYDRAULIC EXCAVATOR -Zaxis 370GI-6": {
+            "assetId": 70531,
+            "assetName": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+            "canData": can_pts,
+        }
+    }
+    asset_meta = {
+        "HYDRAULIC EXCAVATOR -ZAXIS 370GI-6": {
+            "id": 70531,
+            "name": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+            "assetClass": "Excavator general",
+        }
+    }
+    events = [
+        # 1. Impossible 7s spike (ISO Z wall-clock format like Cognecto Beta)
+        {
+            "vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+            "event": "Draining",
+            "startTime": "2026-12-27T05:43:28Z",
+            "endTime": "2026-12-27T05:43:35Z",
+            "volume": 20.8,
+        },
+        # 2. 60s quarry bounce-back (recovers >100% by T+30m)
+        {
+            "vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+            "event": "Draining",
+            "startTime": "2026-12-27T06:04:00Z",
+            "endTime": "2026-12-27T06:05:00Z",
+            "volume": 16.1,
+        },
+        # 3. Genuine 3-minute stationary theft (-20.4 L, stays down all day)
+        {
+            "vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+            "event": "Draining",
+            "startTime": "2026-12-27 11:44:00",
+            "endTime": "2026-12-27 11:47:00",
+            "volume": 20.4,
+        },
+        # 4. Refueling event (must pass through untouched)
+        {
+            "vehicle": "HYDRAULIC EXCAVATOR -Zaxis 370GI-6",
+            "event": "Refueling",
+            "startTime": "2026-12-27 08:00:00",
+            "endTime": "2026-12-27 08:04:00",
+            "volume": 95.0,
+        },
+    ]
+
+    filtered, suppressed = asyncio.run(
+        cortex_server._apply_drain_guard_to_events(
+            scope="test-guard-tenant",
+            authorization="Bearer dummy",
+            fuel_events=events,
+            asset_meta_by_name=asset_meta,
+            live_cd=live_cd,
+        )
+    )
+
+    drains_kept = [e for e in filtered if str(e.get("event", "")).lower().startswith("drain")]
+    refuels_kept = [e for e in filtered if str(e.get("event", "")).lower().startswith("refuel")]
+
+    assert len(refuels_kept) == 1
+    assert len(drains_kept) == 1
+    assert drains_kept[0]["startTime"] == "2026-12-27 11:44:00"
+    assert drains_kept[0]["guardState"] == "CONFIRMED_FINAL"
+    assert len(suppressed) == 2
+    sup_reasons = {r for s in suppressed for r in s["reasons"]}
+    assert "IMPOSSIBLE_DURATION" in sup_reasons
+    assert "BOUNCE_BACK_RECOVERY" in sup_reasons
