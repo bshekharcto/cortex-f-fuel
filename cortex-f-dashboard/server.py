@@ -452,7 +452,7 @@ async def _apply_drain_guard_to_events(
         return [], []
 
     eng = _get_drain_guard_engine(scope)
-    now_ist_wall = datetime.now(IST_TZ).replace(tzinfo=timezone.utc)
+    now_utc = datetime.now(timezone.utc)
 
     # Index available live_cd canData by upper asset name & assetId
     can_by_key: dict[str, list] = {}
@@ -604,7 +604,7 @@ async def _apply_drain_guard_to_events(
 
         if pkts and cand.asset_id not in calibrated_assets:
             calibrated_assets.add(cand.asset_id)
-            eng.calibrate_machine(cand.asset_id, cand.asset_class, pkts, now=now_ist_wall)
+            eng.calibrate_machine(cand.asset_id, cand.asset_class, pkts, now=now_utc)
 
         # Evaluate up to elapsed wall-clock horizon (T+0 -> T+15/30/45/90m -> EOD)
         # Use an isolated ephemeral evaluator seeded with the tenant's calibrated profile & hardware
@@ -614,13 +614,13 @@ async def _apply_drain_guard_to_events(
         if hw is not None:
             eval_eng.register_hardware(cand.asset_id, hw)
 
-        elapsed_min = max(0.0, (now_ist_wall - cand.end_ts).total_seconds() / 60.0)
+        elapsed_min = max(0.0, (now_utc - cand.end_ts).total_seconds() / 60.0)
         if not pkts:
             # No chartData available (e.g. unit test mock or historical archive): run Layer-1 instant physics only
             tracked = eval_eng.on_alert_popped(cand, [], now=cand.end_ts)
             keep = not tracked.is_nullified
         elif elapsed_min >= 90.0:
-            eod_ts = min(now_ist_wall, datetime.strptime(f"{d_str} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc))
+            eod_ts = min(now_utc, datetime.strptime(f"{d_str} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc))
             tracked = eval_eng.evaluate_full_lifecycle(cand, pkts, eod_ts=eod_ts)
             keep = tracked.is_active_for_customer
         else:
