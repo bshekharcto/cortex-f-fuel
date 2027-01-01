@@ -507,18 +507,17 @@ async def _apply_drain_guard_to_events(
             if len(gps_needed) < 16:
                 gps_needed.add((aid, st_clean[:10]))
             can_existing = can_by_key.get(vk) or can_by_key.get(str(aid)) or []
-            # Check if existing canData actually covers this alert's date
-            has_day = False
+            # Check if existing canData actually covers this alert's timestamp window (±15 min)
+            has_window = False
             if can_existing:
-                day_start_ms = int(datetime.strptime(f"{st_clean[:10]} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
-                day_end_ms = day_start_ms + 86400 * 1000
+                ev_ms = int(cand.start_ts.timestamp() * 1000)
                 for pt in can_existing:
                     if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                         t_ms = int(pt[0]) if pt[0] > 1e12 else int(pt[0] * 1000)
-                        if day_start_ms <= t_ms <= day_end_ms:
-                            has_day = True
+                        if abs(t_ms - ev_ms) <= 15 * 60_000:
+                            has_window = True
                             break
-            if not has_day and len(chart_missing_days) < 8:
+            if not has_window and len(chart_missing_days) < 8:
                 chart_missing_days.setdefault(aid, set()).add(st_clean[:10])
 
     if not drain_items:
@@ -4810,18 +4809,39 @@ async def get_drain_forensics(
         # Ignition transitions inside window for chart vertical markers
         ign_markers = extract_ign_transitions([[p[0], p[1]] for p in raw_ign if win_lo <= p[0] <= win_hi])
 
-        # Repeat-offender 30-day history on this exact asset
+        # Repeat-offender 30-day history on this exact asset (filtered through 4-layer Drain Guard so
+        # nullified quarry-tilt/spike alerts never leak back into Repeat History!)
         repeat_history = []
         if isinstance(rep_evs, list):
-            for ev in rep_evs:
-                if not isinstance(ev, dict):
-                    continue
-                if not str(ev.get("event") or "").strip().lower().startswith("drain"):
-                    continue
-                if (ev.get("vehicle") or "").strip().upper() != asset_name.upper():
-                    continue
-                r_st = (ev.get("startTime") or ev.get("endTime") or "").strip()
-                r_en = (ev.get("endTime") or r_st).strip()
+            asset_rep_drains = [
+                ev for ev in rep_evs
+                if isinstance(ev, dict)
+                and str(ev.get("event") or "").strip().lower().startswith("drain")
+                and (ev.get("vehicle") or "").strip().upper() == asset_name.upper()
+            ]
+            if asset_rep_drains:
+                asset_rep_drains, _ = await _apply_drain_guard_to_events(
+                    scope=scope,
+                    authorization=authorization,
+                    fuel_events=asset_rep_drains,
+                    asset_meta_by_name={
+                        asset_name.upper(): {
+                            "id": assetId,
+                            "name": asset_name,
+                            "assetClass": asset_class,
+                        }
+                    },
+                    live_cd={
+                        asset_name: {
+                            "assetId": assetId,
+                            "assetName": asset_name,
+                            "canData": raw_can_in,
+                        }
+                    },
+                )
+            for ev in asset_rep_drains:
+                r_st = _norm_wall_ts(str(ev.get("startTime") or ev.get("endTime") or ""))
+                r_en = _norm_wall_ts(str(ev.get("endTime") or r_st))
                 r_vol = round(abs(float(ev.get("volume") or 0.0)), 1)
                 if r_vol <= 0 or not r_st:
                     continue
