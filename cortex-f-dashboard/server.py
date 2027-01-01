@@ -4471,9 +4471,10 @@ async def get_drain_forensics(
 
     async def _compute():
         pad_m = windowMin + 15
-        # Shift startDateTime by -5h30m for Cognecto /omnicomm/chartData UTC offset
+        # Pad start by -5h30m and end by +5h30m so Cognecto /omnicomm/chartData returns the full
+        # ±windowMin slice regardless of whether the tenant's timestamps are UTC or IST wall-clock.
         q_st = (dt_st - timedelta(minutes=pad_m) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
-        q_en = (dt_en + timedelta(minutes=pad_m)).strftime("%Y-%m-%d %H:%M:%S")
+        q_en = (dt_en + timedelta(minutes=pad_m) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
 
         # GPS playback dates (include adjacent day if incident is near midnight)
         gps_dates = {dt_st.date().isoformat(), dt_en.date().isoformat()}
@@ -4554,41 +4555,48 @@ async def get_drain_forensics(
                 if isinstance(part, list):
                     gps_raw.extend(part)
 
-        gps_pts = []
-        seen_g = set()
-        for g in gps_raw:
-            if not isinstance(g, dict):
-                continue
-            dt_u = _parse_iso_utc(g.get("timestamp") or "")
-            if dt_u is None:
-                continue
-            g_ms = int((dt_u.timestamp() + 19800.0) * 1000.0)
-            if g_ms < (win_lo - 10 * 60_000) or g_ms > (win_hi + 10 * 60_000) or g_ms in seen_g:
-                continue
-            seen_g.add(g_ms)
-            try:
-                lat_f = round(float(g["latitude"]), 6) if g.get("latitude") is not None else None
-                lon_f = round(float(g["longitude"]), 6) if g.get("longitude") is not None else None
-            except Exception:
-                lat_f, lon_f = None, None
-            if lat_f is None or lon_f is None or (abs(lat_f) < 0.1 and abs(lon_f) < 0.1):
-                continue
-            try:
-                alt_f = round(float(g["altitude"]), 1) if g.get("altitude") is not None else None
-            except Exception:
-                alt_f = None
-            try:
-                spd_raw = float(g["latestSpeed"]) if g.get("latestSpeed") is not None else None
-            except Exception:
-                spd_raw = None
-            gps_pts.append({
-                "ms": g_ms,
-                "lat": lat_f,
-                "lon": lon_f,
-                "alt": alt_f,
-                "status": (g.get("vehicleStatus") or "").strip().upper() or None,
-                "speed": spd_raw,
-            })
+        # Match GPS playback timestamps onto the same timeline as chartData (try direct UTC first,
+        # which matches Cognecto Beta canData + Z-suffixed playback-route; fall back to +5h30m IST
+        # wall-clock basis if the tenant/test emits IST-shifted canData epochs).
+        def _extract_gps_pts(offset_sec: float) -> list[dict]:
+            pts_out = []
+            seen_local = set()
+            for g in gps_raw:
+                if not isinstance(g, dict):
+                    continue
+                dt_u = _parse_iso_utc(g.get("timestamp") or "")
+                if dt_u is None:
+                    continue
+                g_ms = int((dt_u.timestamp() + offset_sec) * 1000.0)
+                if g_ms < (win_lo - 10 * 60_000) or g_ms > (win_hi + 10 * 60_000) or g_ms in seen_local:
+                    continue
+                seen_local.add(g_ms)
+                try:
+                    lat_f = round(float(g["latitude"]), 6) if g.get("latitude") is not None else None
+                    lon_f = round(float(g["longitude"]), 6) if g.get("longitude") is not None else None
+                except Exception:
+                    lat_f, lon_f = None, None
+                if lat_f is None or lon_f is None or (abs(lat_f) < 0.1 and abs(lon_f) < 0.1):
+                    continue
+                try:
+                    alt_f = round(float(g["altitude"]), 1) if g.get("altitude") is not None else None
+                except Exception:
+                    alt_f = None
+                try:
+                    spd_raw = float(g["latestSpeed"]) if g.get("latestSpeed") is not None else None
+                except Exception:
+                    spd_raw = None
+                pts_out.append({
+                    "ms": g_ms,
+                    "lat": lat_f,
+                    "lon": lon_f,
+                    "alt": alt_f,
+                    "status": (g.get("vehicleStatus") or "").strip().upper() or None,
+                    "speed": spd_raw,
+                })
+            return pts_out
+
+        gps_pts = _extract_gps_pts(0.0) or _extract_gps_pts(19800.0)
         gps_pts.sort(key=lambda x: x["ms"])
         for i in range(len(gps_pts)):
             if gps_pts[i]["speed"] is not None:
