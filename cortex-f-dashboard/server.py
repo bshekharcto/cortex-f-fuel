@@ -311,7 +311,7 @@ def _dedup_merge_drains(base_events: list[dict], extra_drains: list[dict]) -> li
         if not str(ev.get("event") or "").strip().lower().startswith("drain"):
             continue
         vk = str(ev.get("vehicle") or "").strip().upper()
-        st = str(ev.get("startTime") or ev.get("endTime") or "").strip()[:19]
+        st = str(ev.get("startTime") or ev.get("endTime") or "").strip().replace("T", " ").rstrip("Z")[:19]
         try:
             ms = int(datetime.strptime(st, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
             existing.append((vk, ms))
@@ -320,7 +320,7 @@ def _dedup_merge_drains(base_events: list[dict], extra_drains: list[dict]) -> li
     kept = []
     for d in extra_drains:
         vk = str(d.get("vehicle") or "").strip().upper()
-        st = str(d.get("startTime") or "").strip()[:19]
+        st = str(d.get("startTime") or "").strip().replace("T", " ").rstrip("Z")[:19]
         try:
             ms = int(datetime.strptime(st, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
         except Exception:

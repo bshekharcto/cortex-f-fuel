@@ -308,7 +308,7 @@ def detect_raw_chart_drains(
         if not str(ev.get("event") or "").strip().lower().startswith("drain"):
             continue
         veh_k = str(ev.get("vehicle") or "").strip().upper()
-        st_s = str(ev.get("startTime") or ev.get("endTime") or "").strip()[:19]
+        st_s = str(ev.get("startTime") or ev.get("endTime") or "").strip().replace("T", " ").rstrip("Z")[:19]
         try:
             ts_ms = int(datetime.strptime(st_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
             existing_drains.append((veh_k, ts_ms))
